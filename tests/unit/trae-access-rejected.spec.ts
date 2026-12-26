@@ -11,7 +11,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { TraeAdapter, retryAccessRejectedWithNewConversation, summarizeTraeRequestShape } from '../../src/trae-adapter.js'
+import { TraeAdapter, estimateTraeInputTokens, retryAccessRejectedWithNewConversation, summarizeTraeRequestShape, TRAE_LIKELY_CONTEXT_LIMIT_TOKENS } from '../../src/trae-adapter.js'
 import { TRAE } from '../../src/trae-product.js'
 import { classifyTraeError, isTraeEndpointRejection, shouldRotateTraeAccount } from '../../src/trae-errors.js'
 import { traeCooldownFor } from '../../src/trae-cooldown-table.js'
@@ -62,6 +62,63 @@ describe('请求形状摘要（GitHub #303：`[U001]` 无法定位时，报障�
   it('★ 空请求也能给出形状（不要因为没 messages 就返回空串）', () => {
     expect(summarizeTraeRequestShape({}, 0)).toContain('msgs=0')
     expect(summarizeTraeRequestShape({}, 0)).toContain('tools=0')
+  })
+})
+
+describe('GitHub #303：超长输入 + access_rejected ⇒ 归上下文超限（宿主压缩重试）', () => {
+  it('★ 实测窗限（本机复现记录）：400/480KB 通过、512KB 起被拒 ⇒ 判据取 110k', () => {
+    expect(TRAE_LIKELY_CONTEXT_LIMIT_TOKENS).toBe(110_000)
+    // 480KB 文本 ≈120k token：判据必须**低于**它，否则这段真实可用区会被误判成溢出
+    expect(estimateTraeInputTokens({ messages: [{ role: 'user', content: 'x'.repeat(480 * 1024) }] }))
+      .toBeGreaterThan(TRAE_LIKELY_CONTEXT_LIMIT_TOKENS)
+    // 100KB 文本 ≈25k token：远低于判据
+    expect(estimateTraeInputTokens({ messages: [{ role: 'user', content: 'x'.repeat(100 * 1024) }] }))
+      .toBeLessThan(TRAE_LIKELY_CONTEXT_LIMIT_TOKENS)
+  })
+
+  it('★ 估算把 tools 也算进去（工具表本身占十几 k，漏算会漏判）', () => {
+    const messages = [{ role: 'user', content: 'x'.repeat(400 * 1024) }]
+    const tools = Array.from({ length: 40 }, (_, i) => ({
+      name: 'tool_' + i, description: 'd'.repeat(300), parameters: { type: 'object', properties: {} },
+    }))
+    expect(estimateTraeInputTokens({ messages, tools }))
+      .toBeGreaterThan(estimateTraeInputTokens({ messages }))
+  })
+
+  it('★★ 超长输入 + 403 access_rejected ⇒ CONTEXT_WINDOW_EXCEEDED（不是终态 INVALID_REQUEST）', async () => {
+    /**
+     * 判据来自 #303 的实测：187k token 的长会话、以及本机 512KB 文本，都被上游
+     * `403 access_rejected [U001]` 拒掉；而宿主只在 `CONTEXT_WINDOW_EXCEEDED` 上
+     * 触发溢出压缩并重试（`dsh-compaction-basic` 的 request-error listener 按码分流）。
+     * 判成 INVALID_REQUEST ⇒ 用户只能手动开新会话。
+     */
+    const h = makeHarness({
+      responses: [() => jsonResponse('{"code":4011,"message":"access_rejected [U001]"}', 403)],
+    })
+    const error = await drain(h.adapter, {
+      model: 'deepseek-v4.1-flash-1214',
+      messages: [{ role: 'user', content: 'x'.repeat(560 * 1024) }],
+    } as unknown as GenerateOptions)
+      .then(() => undefined)
+      .catch((e: unknown) => e as { code?: string, message?: string })
+    expect(error, '这条必须抛错（否则下面两行是空断言）').toBeDefined()
+    expect(error!.code).toBe('CONTEXT_WINDOW_EXCEEDED')
+    expect(error!.message).toContain('480KB')
+    expect(error!.message).toContain('access_rejected')
+    // 仍是端点拒绝 ⇒ 不刷新 token、不换号、不写冷却（#292 三条铁律不变）
+    expect(h.fetcher).toHaveBeenCalledTimes(1)
+    expect(h.refresh).not.toHaveBeenCalled()
+    expect(h.pool.getAvailableAccount).not.toHaveBeenCalled()
+    expect(h.pool.updateModelRateLimit).not.toHaveBeenCalled()
+  })
+
+  it('★★ 反向：短输入 + 403 access_rejected 仍必须是 INVALID_REQUEST（不能放宽这条闸）', async () => {
+    const h = makeHarness({
+      responses: [() => jsonResponse('{"code":4011,"message":"access_rejected [U001]"}', 403)],
+    })
+    const error = await drain(h.adapter).then(() => undefined).catch((e: unknown) => e as { code?: string })
+    expect(error, '这条必须抛错').toBeDefined()
+    expect(error!.code).toBe('INVALID_REQUEST')
   })
 })
 

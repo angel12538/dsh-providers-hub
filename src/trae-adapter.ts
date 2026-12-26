@@ -831,6 +831,68 @@ function traeAccessRejectedError(
  * 序列化 body 体积、以及影响上游形状判定的采样参数。
  * ⚠️ **绝不拼任何 content / 凭据**：body 里 `extra.auth_token` 就是 token。
  */
+/**
+ * 粗估一次请求的输入 token（`chars / 4`，只用于**判「是不是撞上下文上限」**）。
+ *
+ * ⚠️ 这不是精确 tokenizer：判据只需分档（100k 量级），误差 ±20% 不影响结论。
+ * 口径：messages 的文本 + tool_calls 的 arguments + tools 的 JSON（三者都要算 —— 实测
+ * 工具表本身就占十几 k）。
+ */
+/**
+ * `access_rejected` 但**输入明显超过实测窗口**时的错误（GitHub #303）。
+ *
+ * ⚠️ 必须抛 `CONTEXT_WINDOW_EXCEEDED` 而不是 `INVALID_REQUEST`：宿主只在前者上
+ * 触发溢出压缩并重试（`dsh-compaction-basic` 的 request-error listener 按码分流）；
+ * 后者是终态，用户只能手动开新会话 —— 而报障者的场景（187k 的长会话）**压缩就能救**。
+ */
+function traeContextOverflowError(model: string, body: string, tokens: number): LlmError {
+  return new LlmError(
+    `trae: 输入约 ${Math.round(tokens / 1000)}k token，超过该端点的实测窗口`
+      + `（约 ${Math.round(TRAE_LIKELY_CONTEXT_LIMIT_TOKENS / 1000)}k 起会被上游拒绝：`
+      + `实测 480KB 文本通过、512KB 被拒，HTTP 403 ${errorDetail(body)}）。`
+      + '这不是凭据问题；已按「上下文超限」上报，宿主会自动压缩后重试；'
+      + '若反复出现，请开新会话或减少一次性的长文本/工具结果。',
+    'CONTEXT_WINDOW_EXCEEDED',
+    { status: 413 },
+  )
+}
+
+export function estimateTraeInputTokens(openaiBody: {
+  messages?: unknown
+  tools?: unknown
+}): number {
+  const charsOf = (value: unknown): number => {
+    if (typeof value === 'string') return value.length
+    if (Array.isArray(value)) return value.reduce<number>((sum, item) => sum + charsOf(item), 0)
+    if (value !== null && typeof value === 'object') {
+      return Object.values(value as Record<string, unknown>).reduce<number>((sum, item) => sum + charsOf(item), 0)
+    }
+    return 0
+  }
+  const total = charsOf(openaiBody.messages) + charsOf(openaiBody.tools)
+  return Math.ceil(total / 4)
+}
+
+/**
+ * `create_agent_task` 的**实测**上下文闸门（GitHub #303，2026-12-26 本机复现）。
+ *
+ * 实测（真实 CN 账号、`deepseek-v4.1-flash`、单条 user 消息）：
+ * - 400KB 文本（≈100k tok）→ **200**
+ * - 480KB 文本（≈120k tok）→ **200**
+ * - 512KB 文本（≈128k tok）→ **403 `access_rejected [U001]`**
+ * - 576KB / 640KB / 720KB → 全部 403 `[U001]`
+ *
+ * ⇒ 这个端点的实际上限约 **128k token**，与「声明 1M（Max 模式）」相差一个数量级；
+ *   而报障者的长会话正好跑到 **187k** 才炸，且**换新会话就好了**（与其 A/B 一致）。
+ *
+ * 取 **110k** 作判据（低于 128k 留 15% 余量）：超过它又收到 `access_rejected` 就判
+ * 「大概率是上下文超限」，抛 `CONTEXT_WINDOW_EXCEEDED` —— 宿主的溢出压缩只认这个码
+ * （`dsh-compaction-basic` 的 request-error listener 第一行就按它分流），
+ * 压缩重试能自救；而判成 `INVALID_REQUEST` 是**终态**（宿主不压缩、不重试），
+ * 用户只能手动开新会话。
+ */
+export const TRAE_LIKELY_CONTEXT_LIMIT_TOKENS = 110_000
+
 export function summarizeTraeRequestShape(
   options: { messages?: unknown, tools?: unknown, maxTokens?: number, maxContextWindow?: number, reasoningEffort?: string },
   bodyLength: number,
@@ -1782,6 +1844,14 @@ export class TraeAdapter extends LlmAdapter {
             continueAfterRetry = true
           }
         }
+        if (!continueAfterRetry) {
+          // GitHub #303：输入明显超过实测窗口 ⇒ 归「上下文超限」（宿主会压缩重试），
+          // 而不是终态的 INVALID_REQUEST。
+          const estimated = estimateTraeInputTokens(openaiBody)
+          if (estimated >= TRAE_LIKELY_CONTEXT_LIMIT_TOKENS) {
+            throw traeContextOverflowError(options.model, preRefreshText, estimated)
+          }
+        }
         if (!continueAfterRetry) throw traeAccessRejectedError(
           options.model, preRefreshText, summarizeTraeRequestShape(
             {
@@ -1875,6 +1945,10 @@ export class TraeAdapter extends LlmAdapter {
               + Math.random().toString(36).slice(2, 8)
             response = await this.send(credential, openaiBody, { ...options, sessionId: freshSessionId as unknown as typeof options.sessionId })
             continue
+          }
+          const estimated = estimateTraeInputTokens(openaiBody)
+          if (estimated >= TRAE_LIKELY_CONTEXT_LIMIT_TOKENS) {
+            throw traeContextOverflowError(options.model, text, estimated)
           }
           throw traeAccessRejectedError(
             options.model, text, summarizeTraeRequestShape(
