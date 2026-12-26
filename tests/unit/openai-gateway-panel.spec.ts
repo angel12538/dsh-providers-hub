@@ -1913,6 +1913,49 @@ describe('视觉统一：网关弹窗与设置弹窗同一设计语言', () => {
     return m?.[1] ?? ''
   }
 
+  /**
+   * ⚠️ 2026-12-26 正向审计的必改项：下面那些用例断的是**字面数值**，
+   * 所以「与设置弹窗对齐」这个核心承诺**没有任何守护** —— 实测把
+   * `.dim-jh-settingsModal` 的 `width: 840px` 改成 `1000px`，全部用例仍绿。
+   *
+   * 本条改成**对照**：直接拿三个外壳（设置 / 网关 / Token 用量）的选择器互相比较，
+   * 而不是各自比字面量。判据分两组：
+   * - 必须**逐字节相同**：边框、阴影、头部与滚动体的声明（这才是「同一设计语言」）；
+   * - 允许不同：宽度/高度（用途不同：设置 840、网关 840、用量 960 × 长表格）。
+   */
+  it('★★ 三个弹窗外壳**互相对照**（边框/阴影/头部/滚动体逐字节相同，仅宽高允许不同）', () => {
+    const declOf = (body: string, prop: string): string => {
+      const m = new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+)`).exec(body)
+      return (m?.[1] ?? '').replace(/\s+/g, ' ').trim()
+    }
+    const settings = ruleOf('.dim-jh-settingsModal')
+    const gateway = ruleOf('.dim-jh-gatewayModal')
+    const ledger = ruleOf('.dim-jh-modal--ledger')
+    expect(settings).not.toBe('')
+    expect(gateway).not.toBe('')
+    expect(ledger).not.toBe('')
+    for (const prop of ['border', 'box-shadow']) {
+      expect(declOf(gateway, prop), `网关外壳的 ${prop} 必须与设置弹窗逐字相同`)
+        .toBe(declOf(settings, prop))
+      expect(declOf(ledger, prop), `用量外壳的 ${prop} 必须与设置弹窗逐字相同`)
+        .toBe(declOf(settings, prop))
+    }
+    // 宽度：网关与设置**必须相同**（都是 840）；用量刻意不同（960，9 列表格）
+    expect(declOf(gateway, 'width')).toBe(declOf(settings, 'width'))
+    expect(declOf(ledger, 'width')).not.toBe(declOf(settings, 'width'))
+    // 头部与滚动体：三家规则体逐字节相同
+    for (const inner of ['dim-jh-modalHead', 'dim-jh-modalBody']) {
+      const a = ruleOf(`.dim-jh-settingsModal .${inner}`)
+      const b = ruleOf(`.dim-jh-gatewayModal .${inner}`)
+      const c = ruleOf(`.dim-jh-modal--ledger .${inner}`)
+      expect(a, `设置弹窗缺 .${inner} 规则`).not.toBe('')
+      expect(b.replace(/\s+/g, ' ').trim(), `网关的 .${inner} 必须与设置逐字相同`)
+        .toBe(a.replace(/\s+/g, ' ').trim())
+      expect(c.replace(/\s+/g, ' ').trim(), `用量的 .${inner} 必须与设置逐字相同`)
+        .toBe(a.replace(/\s+/g, ' ').trim())
+    }
+  })
+
   it('★ 网关弹窗外壳与设置弹窗同规格：840 宽 / 940 高 / 实边框 / 内描边', () => {
     const body = ruleOf('.dim-jh-gatewayModal')
     expect(body).not.toBe('')
