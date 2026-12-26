@@ -760,6 +760,38 @@ function errorDetail(body: string): string {
  * - `INVALID_REQUEST` 不在宿主默认重试表内、不被 UI 替换文案；`status: 422`
  *   避免下游把 403 当成 key 失效去重登，也避免网关对 5xx 做可重试处理。
  */
+/**
+ * GitHub #303：`access_rejected` 时是否「换一个全新 `conversation_id` 重试一次」（**默认关**）。
+ *
+ * ## 为什么默认关，而不是直接改语义
+ *
+ * #292 已把 `access_rejected` 定成「**快速失败、不刷新 token、不换号、不写冷却**」，
+ * 并用「只应有 1 次上游请求」的用例钉死 —— 早期实现在 403 上先刷 token 再换号，
+ * 一次网关抖动能把整池封一天。
+ *
+ * 而 #303 的报障者给出了新的现场证据：
+ * - 同一 `conversation_id` 继续发 → **立刻** 403 `[U001]`；
+ * - 克隆会话（换 `conversation_id`）→ 能跑一段时间，然后**再次** 403。
+ *
+ * 这指向「**会话级**状态」，而不是请求形状（我按他的计数重放 113 条/184 工具/78 tool_call/
+ * 1.1MB 与 78 条/184 工具，4 个账号 4/4 全 200）。若确实是会话级，那么换成新会话就能恢复。
+ *
+ * 但「克隆会话能用」也可能只是**风控冷却到期**的巧合（他的话是「允许运行一段时间后重新触发」），
+ * 所以这里先做成**显式开关**：报障者可以自己打开验证，证据成立后再评估是否改成默认开。
+ *
+ * 开法：`DSH_TRAE_RETRY_ACCESS_REJECTED_NEW_CONVERSATION=1`（兼容 `true` / `yes`）。
+ * 语义边界（与 `DSH_TRAE_ROTATE_MACHINE_ID` 同风格）：
+ * - **只重试一次**，且只换 `sessionId`（派生新的 `conversation_id` 与 `session_id`）；
+ * - **不刷新 token、不换账号、不写冷却**（#292 的三条铁律一条不动）；
+ * - 重试仍被拒 → 原样抛**第一次**的 `access_rejected` 错误（诊断信息不丢）。
+ */
+export function retryAccessRejectedWithNewConversation(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const raw = (env.DSH_TRAE_RETRY_ACCESS_REJECTED_NEW_CONVERSATION ?? '').trim().toLowerCase()
+  return raw === '1' || raw === 'true' || raw === 'yes'
+}
+
 function traeAccessRejectedError(
   model: string,
   body: string,
@@ -1723,6 +1755,9 @@ export class TraeAdapter extends LlmAdapter {
     // 现场执行 transformToSOLOBody（会对 tools/messages 做浅拷贝以防原地改写共享 schema）。
 
     // 4. 发送请求（401/403 时刷新一次凭据后重试；端点级拒绝直接快速失败）
+    /** GitHub #303：只在显式开关打开时，为 `access_rejected` 换一个全新 conversation 重试一次。 */
+    let conversationRetried = false
+    let continueAfterRetry = false
     let response = await this.send(credential, openaiBody, options)
     if (!response.ok && (response.status === 401 || response.status === 403)) {
       // ⚠️ 端点级拒绝与凭证无关（issue #292）：若在这里照旧 refresh + 重发，
@@ -1734,7 +1769,20 @@ export class TraeAdapter extends LlmAdapter {
       //（状态码因此仍保留原始的 401/403）。
       const preRefreshText = await response.text().catch(() => '')
       if (isTraeEndpointRejection(response.status, preRefreshText)) {
-        throw traeAccessRejectedError(
+        // GitHub #303（默认关）：与主路径同一条恢复逻辑 —— 换新 conversation 重发一次。
+        if (!conversationRetried && retryAccessRejectedWithNewConversation()) {
+          conversationRetried = true
+          const freshSessionId = `${String(options.sessionId ?? 'session')}#cr${Date.now().toString(36)}`
+            + Math.random().toString(36).slice(2, 8)
+          response = await this.send(credential, openaiBody, {
+            ...options, sessionId: freshSessionId as unknown as typeof options.sessionId,
+          })
+          if (response.ok) {
+            // 成功即跳出 401/403 分支，交给下方主循环消费这条响应。
+            continueAfterRetry = true
+          }
+        }
+        if (!continueAfterRetry) throw traeAccessRejectedError(
           options.model, preRefreshText, summarizeTraeRequestShape(
             {
               messages: openaiBody.messages,
@@ -1746,15 +1794,19 @@ export class TraeAdapter extends LlmAdapter {
           ),
         )
       }
-      await this.options.refresh()
-      // 与主路径一致：按本模型选号（跳过正在限流的账号）。
-      const refreshed = await this.options.resolveCredential(options.model, options.sessionId)
-      if (refreshed === undefined || refreshed.access_token.length === 0) {
-        throw new LlmError('trae: credential expired and refresh failed', 'AUTH', { status: response.status })
+      // ⚠️ 换会话重试已成功时**必须跳过**下面的 refresh + 重发：否则会把刚才那条 200
+      // 响应白白丢掉（并多刷一次 token）。只有重试仍失败 / 未启用重试时才走 refresh。
+      if (!continueAfterRetry) {
+        await this.options.refresh()
+        // 与主路径一致：按本模型选号（跳过正在限流的账号）。
+        const refreshed = await this.options.resolveCredential(options.model, options.sessionId)
+        if (refreshed === undefined || refreshed.access_token.length === 0) {
+          throw new LlmError('trae: credential expired and refresh failed', 'AUTH', { status: response.status })
+        }
+        credential = refreshed
+        await identifyAccount(credential)
+        response = await this.send(credential, openaiBody, options)
       }
-      credential = refreshed
-      await identifyAccount(credential)
-      response = await this.send(credential, openaiBody, options)
     }
     // 5. 消费 SSE 流（SOLO → OpenAI 转换）
     //
@@ -1811,6 +1863,19 @@ export class TraeAdapter extends LlmAdapter {
         if (isTraePlanLimitBody(text)) kind = 'hard-plan'
         // 端点级拒绝在「有账号池」与「无账号池」两条路径上行为一致：不写冷却、不换号、如实报错。
         if (kind === 'access-rejected' || isTraeEndpointRejection(status, text)) {
+          /**
+           * GitHub #303（**默认关**，见 {@link retryAccessRejectedWithNewConversation}）：
+           * 报障者实测「同 conversation 立刻 403、克隆会话能跑一段」。若确认是会话级，
+           * 换全新 `conversation_id`（由新 `sessionId` 派生）重发一次就能恢复。
+           * ⚠️ 这里**不刷新 token、不换号、不写冷却** —— #292 的三条铁律保持不变。
+           */
+          if (!conversationRetried && retryAccessRejectedWithNewConversation()) {
+            conversationRetried = true
+            const freshSessionId = `${String(options.sessionId ?? 'session')}#cr${Date.now().toString(36)}`
+              + Math.random().toString(36).slice(2, 8)
+            response = await this.send(credential, openaiBody, { ...options, sessionId: freshSessionId as unknown as typeof options.sessionId })
+            continue
+          }
           throw traeAccessRejectedError(
             options.model, text, summarizeTraeRequestShape(
             {

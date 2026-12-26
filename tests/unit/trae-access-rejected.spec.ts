@@ -11,13 +11,14 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { TraeAdapter, summarizeTraeRequestShape } from '../../src/trae-adapter.js'
+import { TraeAdapter, retryAccessRejectedWithNewConversation, summarizeTraeRequestShape } from '../../src/trae-adapter.js'
 import { TRAE } from '../../src/trae-product.js'
 import { classifyTraeError, isTraeEndpointRejection, shouldRotateTraeAccount } from '../../src/trae-errors.js'
 import { traeCooldownFor } from '../../src/trae-cooldown-table.js'
 import { classifyRateLimitFailure } from '../../src/rate-limit-resume.js'
 import { normalizeUpstreamFailure, looksLikeMissingModel } from '../../src/openai-gateway/model-errors.js'
 import { failureToOpenAiError } from '../../src/openai-gateway/stream.js'
+import { unseal } from '../../src/trae-agent-task-wire.js'
 
 const U002_BODY = '{"code":4011,"message":"access_rejected [U002]"}'
 
@@ -64,6 +65,80 @@ describe('请求形状摘要（GitHub #303：`[U001]` 无法定位时，报障�
   })
 })
 
+describe('GitHub #303 可选恢复：access_rejected 换全新 conversation 重试一次（默认关）', () => {
+  const ENV_KEY = 'DSH_TRAE_RETRY_ACCESS_REJECTED_NEW_CONVERSATION'
+
+  it('★ 开关解析：1 / true / yes 才开（与 DSH_TRAE_ROTATE_MACHINE_ID 同风格）', () => {
+    expect(retryAccessRejectedWithNewConversation({})).toBe(false)
+    expect(retryAccessRejectedWithNewConversation({ [ENV_KEY]: '' })).toBe(false)
+    expect(retryAccessRejectedWithNewConversation({ [ENV_KEY]: '0' })).toBe(false)
+    expect(retryAccessRejectedWithNewConversation({ [ENV_KEY]: 'no' })).toBe(false)
+    expect(retryAccessRejectedWithNewConversation({ [ENV_KEY]: '1' })).toBe(true)
+    expect(retryAccessRejectedWithNewConversation({ [ENV_KEY]: 'true' })).toBe(true)
+    expect(retryAccessRejectedWithNewConversation({ [ENV_KEY]: ' YES ' })).toBe(true)
+  })
+
+  it('★ 默认关：#292 的「只应有 1 次上游请求」契约不变', async () => {
+    const h = makeHarness({ responses: [() => jsonResponse(U002_BODY, 403)] })
+    await expect(drain(h.adapter)).rejects.toMatchObject({ code: 'INVALID_REQUEST' })
+    expect(h.fetcher, '默认关时绝不能多发一次').toHaveBeenCalledTimes(1)
+  })
+
+  it('★ 打开后：403 → 换新 conversation 重发一次 → 200 出字；两次 conversation_id 必须不同', async () => {
+    const seen: Array<{ conversation: string, session: string }> = []
+    const bodies: string[] = []
+    const h = makeHarness({
+      responses: [
+        () => jsonResponse('{"code":4011,"message":"access_rejected [U001]"}', 403),
+        () => sseResponse(soloSse(['output', { response: '换会话恢复' }], ['done', { finish_reason: 'stop' }])),
+      ],
+      onRequest: (body, headers) => {
+        bodies.push(body)
+        const decoded = JSON.parse(unseal(body, headers['x-request-pin'], headers['x-requested-at'])) as Record<string, string>
+        seen.push({ conversation: String(decoded.conversation_id), session: String(decoded.session_id) })
+      },
+    })
+    process.env[ENV_KEY] = '1'
+    try {
+      const chunks = await drain(h.adapter)
+      expect(chunks.some(c => c.type === 'text-delta' && c.text.includes('换会话恢复'))).toBe(true)
+    } finally {
+      delete process.env[ENV_KEY]
+    }
+    expect(h.fetcher, '重试一次 = 共 2 次上游请求').toHaveBeenCalledTimes(2)
+    expect(seen).toHaveLength(2)
+    expect(seen[1]!.conversation, '重试必须换一个全新 conversation_id').not.toBe(seen[0]!.conversation)
+    expect(seen[1]!.session).not.toBe(seen[0]!.session)
+    // #292 三条铁律一条不动：不刷新 token、不换号、不写冷却
+    expect(h.refresh).not.toHaveBeenCalled()
+    expect(h.pool.getAvailableAccount).not.toHaveBeenCalled()
+    expect(h.pool.updateModelRateLimit).not.toHaveBeenCalled()
+  })
+
+  it('★ 打开后两次都 403：仍抛 access-rejected，只 2 次请求，且不刷新/不换号/不写冷却', async () => {
+    const h = makeHarness({
+      withPool: true,
+      responses: [
+        () => jsonResponse('{"code":4011,"message":"access_rejected [U001]"}', 403),
+        () => jsonResponse('{"code":4011,"message":"access_rejected [U001]"}', 403),
+      ],
+    })
+    process.env[ENV_KEY] = '1'
+    let caught: { code?: string, failure?: { status?: number } } | undefined
+    try {
+      await drain(h.adapter).catch((error: { code?: string, failure?: { status?: number } }) => { caught = error })
+    } finally {
+      delete process.env[ENV_KEY]
+    }
+    expect(caught?.code).toBe('INVALID_REQUEST')
+    expect(caught?.failure?.status).toBe(422)
+    expect(h.fetcher).toHaveBeenCalledTimes(2)
+    expect(h.refresh).not.toHaveBeenCalled()
+    expect(h.pool.getAvailableAccount).not.toHaveBeenCalled()
+    expect(h.pool.updateModelRateLimit).not.toHaveBeenCalled()
+  })
+})
+
 function makeCredential(accessToken = 'AT-1') {
   return {
     access_token: accessToken,
@@ -78,6 +153,10 @@ function makeCredential(accessToken = 'AT-1') {
 
 function soloSse(...events: Array<[string, unknown]>): string {
   return events.map(([name, data]) => `event:${name}\ndata:${JSON.stringify(data)}\n\n`).join('')
+}
+
+function jsonResponse(body: string, status: number): Response {
+  return new Response(body, { status, headers: { 'content-type': 'application/json' } })
 }
 
 function sseResponse(body: string): Response {
@@ -99,6 +178,8 @@ interface MakeHarnessOptions {
   responses: Array<Response | (() => Response | Promise<Response>)>
   withPool?: boolean
   withModelAccess?: boolean
+  /** 每次请求回调（拿 body 与已规范化的头，用于断言 conversation_id 是否变了）。 */
+  onRequest?: (body: string, headers: Record<string, string>) => void
 }
 
 function makeHarness(options: MakeHarnessOptions) {
@@ -106,6 +187,20 @@ function makeHarness(options: MakeHarnessOptions) {
   const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => {
     const next = queue.shift()
     if (next === undefined) throw new Error('unexpected extra fetch call')
+    if (options.onRequest !== undefined) {
+      const headers: Record<string, string> = {}
+      const raw = _init?.headers
+      if (raw !== undefined) {
+        for (const [k, v] of raw instanceof Headers ? raw.entries() : Object.entries(raw as Record<string, string>)) {
+          headers[k] = String(v)
+        }
+        // 大小写归一：调用方用 X-Request-Pin 这种写法
+        for (const [k, v] of Object.entries({ ...headers })) {
+          headers[k.toLowerCase()] = v
+        }
+      }
+      options.onRequest(String(_init?.body ?? ''), headers)
+    }
     return typeof next === 'function' ? await next() : next
   })
   const refresh = vi.fn(async () => {})

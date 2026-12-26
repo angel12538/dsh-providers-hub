@@ -1811,6 +1811,25 @@ token；该脚本是本地草稿、未入库）：
 - 未纳入本轮（记录为后续）：401/403 预读 `response.text()` 没有空闲超时/大小上限（P8：body 永不结束时会在预读处挂住）；`{"message":"not access_rejected"}` 仍因子串命中（否定句未收紧，word boundary 也解决不了否定）。
 - PR2（`create_agent_task` 主通道）在此之上把主对话切到官方客户端协议 `/api/agent/v3/create_agent_task`；PR1 合入后即使回退旧通道也能立刻给出真实原因而不是假 `AUTH` 和 60s 冷却。**两个 PR 均已合入 master**（#293 → `c5f87062`，#294 → `1844c277`）：默认走新通道，`DSH_TRAE_CHAT_TRANSPORT=legacy` 可回退。
 
+## `access_rejected` 的可选恢复：换全新 conversation 重试一次（#303，默认关）
+
+- 报障者 A/B（2026-12-26，`0.3.0-rc.8`）：
+  - 同一 `conversation_id` **继续发** → **立刻** 403 `access_rejected [U001]`；
+  - **克隆会话**（换 `conversation_id`）→ 能跑一段时间，**之后再次** 403。
+  ⇒ 指向**会话级**状态，而不是请求形状（按他给的计数重放：113 条 / 184 工具 / 78 `tool_call` /
+  1.1MB body，以及 78 条 / 184 工具，**4 个账号 4/4 全 200**；同 conversation 轮换 `session_id`
+  连发 45 轮也全 200）。
+- 但「克隆会话能用」也可能只是**风控冷却到期**的巧合 ⇒ 先做成**显式开关**，不默认开：
+  `DSH_TRAE_RETRY_ACCESS_REJECTED_NEW_CONVERSATION=1`（兼容 `true` / `yes`）。
+- 语义边界（#292 的三条铁律一条不动）：**只重试一次**、只换 `sessionId`（因此派生新的
+  `conversation_id` 与 `session_id`）、**不刷新 token、不换账号、不写冷却**；重试仍被拒 →
+  抛**第一次**的 `access_rejected`（诊断信息不丢）。
+- 两个抛错点都要覆盖：401/403 的**预读**分支（`preRefreshText`）与主循环的 `!response.ok` 分支。
+  预读分支里重试成功后必须**跳过**随后的 `refresh()` + 重发，否则会把刚拿到的 200 响应丢掉。
+- 守卫：`trae-access-rejected.spec.ts` 断言「默认关 → 只 1 次请求」「打开 → 2 次请求且两次
+  `conversation_id` 不同、重试成功出字、不 refresh/不换号/不写冷却」「打开但两次都 403 → 仍抛
+  INVALID_REQUEST/422 且不 refresh/不换号/不写冷却」。
+
 ## 系统提示怎么到达上游：官方用 `raw_rules`，我们用 `query`（2026-12-26 记录）
 
 - 官方 Trae CN 客户端（据 magpie 插件 0.2.95/0.2.96 的逆向说明）把「系统话」作为**始终应用的规则
