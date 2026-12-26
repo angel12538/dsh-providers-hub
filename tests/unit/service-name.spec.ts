@@ -355,7 +355,14 @@ describe('★ 注册面守卫加固（递归 + 计数 + 参数形状）', () => 
     expect(total).toBe(28) // 26 个 super + 2 个 provide
   })
 
-  it('ownAccountPool 的 7 个生产调用点：minimax-auth 4 + zcode-auth 1 + qwenwork-auth 2，且三文件不得退回裸读（A4/A5）', () => {
+  /**
+   * ⚠️ 计数从 **7** 降到 **4** 是 GitHub #305 的**预期结果**，不是回归：
+   * `minimax-auth` 原来的 4 处里有 3 处只为读 `pool.minimaxXff()`（身份查询、目录拉取、
+   * 会员信息），该功能（伪造 `X-Forwarded-For`）在 #305 里被整体移除 ⇒ 那 3 处一并删除。
+   * 现在剩 1 处（`refreshAccountCredential` 回写池），职责仍然是「绝不退回裸读 `ctx.accountPool`」。
+   * 将来再加 owner-pool 读取点时，**同步改这里的期望值**（宁可改数字，不要删断言）。
+   */
+  it('ownAccountPool 的 4 个生产调用点：minimax-auth 1 + zcode-auth 1 + qwenwork-auth 2，且三文件不得退回裸读（A4/A5）', () => {
     const callFiles: string[] = []
     let total = 0
     for (const [file, code] of TS_CODES) {
@@ -366,7 +373,7 @@ describe('★ 注册面守卫加固（递归 + 计数 + 参数形状）', () => 
         callFiles.push(file)
       }
     }
-    expect(total).toBe(7)
+    expect(total).toBe(4)
     expect([...new Set(callFiles)].sort()).toEqual(['minimax-auth.ts', 'qwenwork-auth.ts', 'zcode-auth.ts'])
 
     const minimax = TS_CODES.find(([file]) => file === 'minimax-auth.ts')?.[1] ?? ''
@@ -374,7 +381,7 @@ describe('★ 注册面守卫加固（递归 + 计数 + 参数形状）', () => 
     const bareRead = /ctx\s*(?:\.\s*accountPool\b|\??\.\s*get\s*\(\s*['"`]accountPool['"`]|\s*\[\s*['"`]accountPool['"`]\s*\])/
     expect(minimax).not.toMatch(bareRead)
     expect(zcode).not.toMatch(bareRead)
-    expect((minimax.match(/ownAccountPool\s*</g) ?? []).length).toBe(4)
+    expect((minimax.match(/ownAccountPool\s*</g) ?? []).length).toBe(1)
     expect((zcode.match(/ownAccountPool\s*</g) ?? []).length).toBe(1)
     const qwenwork = TS_CODES.find(([file]) => file === 'qwenwork-auth.ts')?.[1] ?? ''
     expect(qwenwork).not.toMatch(bareRead)

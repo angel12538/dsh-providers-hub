@@ -134,8 +134,6 @@ import { registerAdapterIdempotent } from './llm-register-compat.js'
 import { fetchAstudioBalanceDetailed, fetchAstudioCreditBalance } from './astudio-credits.js'
 // ⚠️ MiniMax 两站的 `fetchMinimaxCreditBalance`（2026-10-20，同为「永久积分锁定」新增）：
 //    它是 `fetchMinimaxCreditBalanceDetailed` 的薄封装。两个变体**都接**。
-//    ⚠️ 注意两站的 Detailed 签名带 `xff`（国际站要伪造 X-Forwarded-For），
-//       故接线时必须逐站传各自的 `pool.minimaxXff()`，不能照抄一个。
 import { fetchMinimaxCreditBalance, fetchMinimaxCreditBalanceDetailed } from './minimax-credits.js'
 import type { QoderCredential } from './qoder.js'
 import type { TraeCredential } from './trae.js'
@@ -158,14 +156,7 @@ import { resolveJetHubHome } from './jet-hub-store.js'
 //    方向的下游，避免 `index → jet-hub-rpc → index` 的 ESM 环 —— 那条环会把
 //    引用变成 TDZ ⇒ 静默恒直连）。
 //
-// ⚠️ `minimaxIntlXffForProbe` 也住在那里（PR !145 审计 P1 修法）：初版在**本文件**
-//    另开了一个 `globalThis.__jetHubMinimaxXffPool` 全局槽来给探测槽取 XFF ——
-//    同一个「池在 `apply()` 才就绪」的问题，代理用模块级 ref、XFF 用全局槽，
-//    两套机制。全局槽还有两个模块级 `let` 没有的代价：跨包副本串号
-//    （两个路径的包各有一份模块实例，但 `globalThis` 共享）、以及 dispose 后
-//    永不清理（`setMinimaxProxyPool(undefined)` 清不掉它）。
-//    ⇒ 收敛到 `minimax-proxy.ts` 的同一个 `minimaxPoolRef`，与 gemini 逐格同构。
-import { minimaxIntlFetchForAccount, minimaxIntlXffForProbe, setMinimaxProxyPool } from './minimax-proxy.js'
+import { minimaxIntlFetchForAccount, setMinimaxProxyPool } from './minimax-proxy.js'
 import { MINIMAX, MINIMAX_INTL } from './minimax-product.js'
 // ⚠️ `PROVIDER_REGISTRY` 供 namespace 清单派生（`registerProviderSettings` 的实参）；
 //    `descriptorOf` 供**能力注册表**逐项取元数据（见下面的注册段）。
@@ -1210,14 +1201,6 @@ export const probeById: Record<string, NonNullable<ProviderRuntime['probe']>> = 
       product: MINIMAX_INTL,
       fetchFor: minimaxIntlFetchForAccount,
       accountIdOverride: entry?.id ?? '',
-      // ⚠️ 探测**无池** ⇒ `send()` 里从池读 `minimaxXff()` 那条腿恒空 ⇒
-      //    用户设好的 XFF 在「测试 / 重测」上不生效，大陆出口的探测恒
-      //    307 → 401（与「凭据失效」同形；2026-10-24 活体实测）。
-      //    这里显式带上池的当前值（只读，不违反「探测不写状态」）。
-      //    ⚠️ probeById 是**模块级常量**（`pool` 在 `apply()` 里才存在），
-      //    故经可后填的取值函数现读（与 `minimaxIntlFetchForAccount` 同一模式），
-      //    池未就绪时返回 undefined = 不附 XFF（与既有行为一致）。
-      xffOverride: minimaxIntlXffForProbe(),
     }),
   },
   // Accio（阿里）→ 自己的网关端点。
@@ -2243,9 +2226,8 @@ export function apply(ctx: Context): void {
    * `QODER` / `QODER_CN` 的主机与 client_id），各写一遍 = 改一处漏一处。
    * 但 `displayName` **必须**逐站区分：两站账号不互通，用户要知道去哪个面板解锁。
    *
-   * ⚠️ **本家没有 XFF / 地理分流问题**（与 MiniMax 国际站的关键差异）：
-   * Qoder 两站各自有独立域名且互不 307，故**不要**照抄 minimax 文案里那段
-   * 「填 `X-Forwarded-For`」的指引（照抄会让用户去改一个**不生效**的设置）。
+   * ⚠️ **本家没有地理分流问题**（与 MiniMax 国际站的关键差异）：
+   * Qoder 两站各自有独立域名且互不 307。
    *
    * ⚠️ **错误码取 `QUOTA_EXCEEDED`**（与 buddy / Loomy 一致）：
    * 这确实是额度问题；且它**不在**宿主 `DEFAULT_RETRYABLE_CODES` 里，
@@ -2501,7 +2483,8 @@ export function apply(ctx: Context): void {
           + '的积分 —— 请重试，或在 Jet Hub 的对应面板检查凭据是否失效。'
           + '⚠️ **国际站**另有地理分流风险：`agent.minimax.io` 会按出口 IP 把大陆来源'
           + ' 307 到中国站，而中国站不认国际站 token ⇒ 表现为余额查询恒失败'
-          + '（issue IKMEVG）；可在面板设置里填 `X-Forwarded-For`。',
+          + '（issue IKMEVG）；请通过代理将出口 IP 切换到海外（右上角「渠道代理」、'
+          + '账号卡片「代理」或「设置 → 网络与代理」）。',
           'QUOTA_EXCEEDED',
         )
       }
@@ -2564,12 +2547,12 @@ export function apply(ctx: Context): void {
    * `unknown` / `no-candidates` / `credential-only` / `exhausted` ——
    * 四者的**必要性**见 `BuddyNoAccountReason` 的定义注释，不在本处重复。
    *
-   * ## ⚠️ 与 minimax 的关键差别：**没有 XFF / 地理分流**
+   * ## ⚠️ 与 minimax 的关键差别：**没有地理分流**
    *
    * AutoClaw 两站各有独立域名（国内 `autoglm-api`、国际 `autoglm-api.autoglm.ai`），
-   * **互不 307** ⇒ 本家文案**不得**照抄 minimax 那段「填 X-Forwarded-For」的指引
+   * **互不 307** ⇒ 本家文案**不得**照抄 minimax 那段「配置代理」的指引
    * （照抄会让用户去改一个**不生效**的设置）。这句已写进 `unknown` 档的反面：
-   * 只说「检查凭据」，不说 XFF。
+   * 只说「检查凭据」。
    *
    * ## 错误码取 `QUOTA_EXCEEDED`
    *
@@ -4145,18 +4128,17 @@ export function apply(ctx: Context): void {
    * ⚠️ **两站各一个实例**：选择器内含按账号 id 的余额缓存，共用会串味
    *（两站账号不互通、主机也不同）。
    *
-   * ⚠️⚠️ **国际站必须透传 XFF**（与 `creditsTable` / `expiryTable` 那两处同因）：
+   * ⚠️⚠️ **国际站必须走该账号的出口代理**（与 `creditsTable` / `expiryTable` 那两处同因）：
    * `agent.minimax.io` 按出口 IP 把大陆来源 307 到中国站，而中国站不认国际站
    * token ⇒ 折算恒失败 ⇒ 该渠道在聚合轮换里被**静默**剔除（面板却还能刷新，
-   * 因为那走的是另一条带了 XFF 的链路）。`pool.minimaxXff()` **每次现读**，
-   * 不固化成字符串 —— 用户随时可能改设置。
+   * 因为那走的是另一条走了代理的链路）。
    */
   const minimaxBalanceSelector = new BuddyBalanceSelector({
     product: MINIMAX,
     readCreditWindow: safeCreditWindowReader(pool),
     resolveCredential: resolveMinimaxCredentialByRef,
     fetchBalance: (credential, product) => fetchMinimaxCreditBalance(credential, fetch, product),
-    // ⚠️ 带原因变体（见文件头长注释）。中国站不传 xff（那是国际站的地理分流）。
+    // ⚠️ 带原因变体（见文件头长注释）。
     fetchBalanceDetailed: (credential, product) =>
       fetchMinimaxCreditBalanceDetailed(credential, fetch, product),
   })
@@ -4166,17 +4148,14 @@ export function apply(ctx: Context): void {
     resolveCredential: resolveMinimaxCredentialByRef,
     // ⚠️ `fetchFor`：余额端点也在 `agent.minimax.io` 上 ⇒ 大陆出口恒 307
     //    ⇒ 折算恒失败 ⇒ 该渠道在聚合轮换里被**静默剔除**（面板却还能刷新，
-    //    因为那走的是另一条带了 XFF 的链路）。
+    //    因为那走的是另一条走了代理的链路）。
     fetchFor: minimaxIntlFetchForAccount,
     fetchBalance: (credential, product, ctx) =>
       fetchMinimaxCreditBalance(
         credential,
         ctx?.fetchFor?.(ctx.accountId ?? '') ?? fetch,
         product,
-        pool.minimaxXff(),
       ),
-    // ⚠️ **必须逐站传各自的 `xff`**：国际站的余额端点按 X-Forwarded-For 分流，
-    //    不传会让请求落到别的区域 ⇒ 余额恒查不到（与 fetchBalance 那条腿同因）。
     // ⚠️ 出口代理由第三参 `ctx.fetchFor` 传入：详细变体**优先于** `fetchBalance`，
     //    若这里仍用裸 `fetch`，上面那条 `fetchFor` 会被整体短路 ⇒ 上游修的
     //    「大陆出口恒 307 静默剔除」在本分支复发（两处必须同时接）。
@@ -4185,7 +4164,6 @@ export function apply(ctx: Context): void {
         credential,
         ctx?.fetchFor?.(ctx.accountId ?? '') ?? fetch,
         product,
-        pool.minimaxXff(),
       ),
   })
   const minimax = new MinimaxAuth(ctx, {
@@ -4355,7 +4333,7 @@ export function apply(ctx: Context): void {
         excludedAccounts: model => minimaxIntlAccess.excluded(model),
         // ⚠️ 与中国版**同因同日**新增（2026-10-20）：两站共用同一个
         //    `fetchMinimaxCreditBalanceDetailed`。
-        //    ⚠️⚠️ 但**选号器必须是国际站那一个实例** —— 它透传 `pool.minimaxXff()`
+        //    ⚠️⚠️ 但**选号器必须是国际站那一个实例** —— 它按账号走出口代理
         //    （绕地理分流，issue IKMEVG）；误用国内站实例会让国际站余额查询
         //    恒失败 ⇒ 该渠道在聚合轮换里被静默剔除。
         balance: {
@@ -4426,12 +4404,9 @@ export function apply(ctx: Context): void {
   // ⚠️ 与 Gemini 同款：池子在 `apply()` 里才就绪，而 `probeById` 是模块级常量
   //    （可能在 `apply()` 之前就被求值）⇒ 走可变引用，未注入时恒直连。
   //
-  // ⚠️ 一次注入同时喂**两条腿**（PR !145 审计 P1 修法）：
-  //    ① 按账号取出口（`minimaxIntlFetchForAccount`）；
-  //    ② 探测槽的 XFF（`minimaxIntlXffForProbe`）。
-  //    初版给 ② 另开了 `globalThis.__jetHubMinimaxXffPool`，两套机制、且 dispose
-  //    后不清理。现在两者共用 `minimaxPoolRef` —— **传 `undefined` 即可整体重置**
-  //    （插件卸载路径若将来需要，直接调 `setMinimaxProxyPool(undefined)`）。
+  // ⚠️ 注入按账号取出口的解析器（`minimaxIntlFetchForAccount`）。
+  //    **传 `undefined` 即可整体重置**（插件卸载路径若将来需要，直接调
+  //    `setMinimaxProxyPool(undefined)`）。
   setMinimaxProxyPool(pool)
   setGeminiProxyPool(pool)
   /**
@@ -6380,7 +6355,7 @@ const zcodeAdapter = registerZcodeLlm(ctx, {
   // 光改登录路径**不会自愈存量账号**（本机实测 7 条全是内部 id），故补这一次。
   //
   // ⚠️ 两个站点**各一条**（它们共用同一个 auth 类、但 product 不同 ⇒
-  //    `apiHost` 与 XFF 判据都不同，见 `minimax-identity.ts`）。
+  //    `apiHost` 不同，见 `minimax-identity.ts`）。
   //    漏一处即该站静默不自愈（本仓库的既有纪律：双站点每处都要到位）。
   // ⚠️ 幂等 + 失败不阻塞启动（`repairAccountNicknames` 内部逐账号 catch）。
   void minimax.repairAccountNicknames(pool).then((repaired) => {
@@ -7982,22 +7957,8 @@ async function fetchBalanceReading(
     //    —— 故传**惰性**解析器，不能先 await 成一个常量（那会让「缓存过期后拿到
     //    新版本」失效）。见 `ProviderCreditsDeps.lobsteraiClientVersion`。
     lobsteraiClientVersion: () => lobsterai.resolveClientVersion(),
-    // ⚠️⚠️ **MiniMax 国际站的 XFF 必须在这里也接上**（真实缺陷，2026-10-17 审计打穿）。
-    //
-    // 本文件与 `jet-hub-rpc.ts` 是**两个独立的 `createProviderCredits` 调用**
-    //（上面那段注释正是为此而写），而 `ProviderRuntime.credits` 被
-    // `fetchBalanceReading`（本文件 L≈3136）消费 —— 后者是 `balanceCache` 的
-    // **取数原语**：`collectCreditBalances` 命中缓存前会先走它，失败才回落到端点表。
-    //
-    // ⇒ 只接端点表的话，**面板第一次查国际站余额走的正是这条无 XFF 的路径**，
-    //   失败后还要吃满 failureTtl（15s）才可能重试 —— 症状就是「设了 XFF，
-    //   积分行仍然查询失败」。本次只改了一处，正是那份注释警告的形态。
-    //
-    // ⚠️ 惰性读（用户随时可能改设置），不能固化成字符串。
-    minimaxXff: () => pool.minimaxXff(),
     // ⚠️ Gemini 的按账号 fetcher（Gitee issue IKLTZ2）：**折算路径**也要走代理，
-    // 否则「面板能刷新、聚合候选却恒折算失败」—— 与上面 minimaxXff 同型陷阱
-    // （这里也正是它第一次被引入的同一个 `createProviderCredits` 调用）。
+    // 否则「面板能刷新、聚合候选却恒折算失败」。
     geminiFetchFor: geminiFetchForAccount,
     // ⚠️⚠️ **MiniMax 国际站的按账号 fetcher**（PR !145 审计 P0 修法，真实缺陷）：
     // 与上面 `geminiFetchFor` **逐格同因** —— 积分行是用户点一下就等的主路径，
@@ -8045,21 +8006,11 @@ async function fetchBalanceReading(
    */
   const expiryTable = createProviderExpiry({
     lobsteraiFetchFor: id => guardedLobsteraiFetch(pool, id),
-    // ⚠️⚠️ **MiniMax 国际站的 XFF 必须在这里也接上**（2026-10-20，与 L3858 那处
-    //    `creditsTable` 的 `minimaxXff` **同因**）。
-    //
-    // `ProviderRuntime.credits` 与 `ProviderRuntime.expiry` 是**两个独立消费域**
-    //（前者喂积分面板，后者喂聚合候选排序），两者的 xff 通道**各走各的**：
-    // 只接 credits 那处的话，症状正是「面板能刷新、聚合候选却恒折算失败」
-    //（本仓库在 2026-10-17 审计里已对 `creditsTable` 记录过同型缺陷）。
-    //
-    // ⚠️ 惰性读（用户随时可能改设置），不能固化成字符串。
-    minimaxXff: () => pool.minimaxXff(),
-    // ⚠️⚠️ **按账号出口也必须在这里接**（PR !145 审计 P0 修法，与上面
-    //    `minimaxXff` **逐格同因**）。`credits` 与 `expiry` 是两个独立消费域，
-    //    通道各走各的：只接 credits 那处 ⇒ 积分行能刷新、**聚合候选却恒折算失败**；
+    // ⚠️⚠️ **按账号出口必须在这里也接**（PR !145 审计 P0 修法）。
+    //    `credits` 与 `expiry` 是两个独立消费域：
+    //    只接 credits 那处 ⇒ 积分行能刷新、**聚合候选却恒折算失败**；
     //    只接 expiry 那处 ⇒ 反过来。
-    //    ⇒ 两条腿缺一不可，这正是本仓库记过 6 次的那类静默陷阱。
+    //    ⇒ 两条腿缺一不可。
     //    ⚠️ 惰性（按 `accountId` 现取），不能固化成一份 fetcher。
     minimaxIntlFetchFor: minimaxIntlFetchForAccount,
     // ⚠️⚠️ **Qoder 的按账号出口同样必须在这里接**（2026-10-25 审计 A2-17）。

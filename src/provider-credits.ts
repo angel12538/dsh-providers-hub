@@ -196,16 +196,6 @@ export interface ProviderCreditsDeps {
    */
   readonly lobsteraiClientVersion?: () => Promise<string>
   /**
-   * MiniMax **国际站**绕地理分流用的 `X-Forwarded-For` 值（issue IKMEVG）。
-   *
-   * ⚠️ 必须**惰性**读（`() => pool.minimaxXff()`），不能注册时固化成字符串：
-   * 用户随时可能在面板里改这个设置，固化会让「改了却不生效」变成静默失效。
-   *
-   * ⚠️ 省略等价于「不附头」（与修复前行为逐字节一致）。**只对
-   * `minimaxintl` 生效** —— 判据在 `minimaxHeadersFor` 里按 product id 分流。
-   */
-  readonly minimaxXff?: () => string | undefined
-  /**
    * Gemini 的**按账号 fetcher**（Gitee issue IKLTZ2）。
    *
    * ⚠️ Gemini 的配额端点（`retrieveQuotaSummary`）在墙外，而积分行是**用户
@@ -1005,14 +995,6 @@ export function createProviderCredits(
      * `tests/e2e/minimaxintl-probe.e2e.spec.ts`）。**未验证的只有兜底模型表**
      * （与国内站共用同一份，仅远端失败时兜底）。
      *
-     * ⚠️ **`X-Forwarded-For` 必须传**（issue IKMEVG，2026-10-17 真机实测）：
-     * `agent.minimax.io` 按**出口 IP 国别**把中国大陆来源 307 到中国站，而
-     * 跟到中国站后国际站 token 只会得到 `401 invalid access token`
-     *（与「凭据失效」逐字同形）。用户可在面板里填一个海外 IP 绕开这个分流；
-     * 不填则行为与修复前完全一致（不附该头）。
-     *
-     * ⚠️ 每次调用**现读** `deps.minimaxXff()`（用户随时可能改设置）。
-     *
      * ⚠️⚠️ **三个入口都必须走该账号的出口**（PR !145 审计 P0 修法，真实缺陷）：
      * PR !145 只把按账号 fetcher 接进了 `BuddyBalanceSelector`（**选号器**），
      * 而**积分面板**走的是本文件的三个入口 —— 它们当时仍传 `undefined`
@@ -1043,7 +1025,6 @@ export function createProviderCredits(
           credential as MinimaxCredential,
           minimaxIntlFetcher(call?.accountId),
           MINIMAX_INTL,
-          deps.minimaxXff?.(),
         )
         return { balance, ...error === undefined ? {} : { error } }
       },
@@ -1058,7 +1039,6 @@ export function createProviderCredits(
           credential as MinimaxCredential,
           undefined,
           MINIMAX_INTL,
-          deps.minimaxXff?.(),
         ),
       // 预检与幂等理由同中国版（见上）。
       //
@@ -1072,7 +1052,6 @@ export function createProviderCredits(
           credential as MinimaxCredential,
           minimaxIntlFetcher(entry.id),
           MINIMAX_INTL,
-          deps.minimaxXff?.(),
         ),
     },
 

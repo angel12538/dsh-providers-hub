@@ -262,7 +262,6 @@ export function MinimaxIntlProxyModal({ ctx, accountId, onClose, ...props }) {
     ...props, provider: 'minimaxintl', accountId, onClose,
     title: '设置 MiniMax 国际站出口代理',
     hint: '国际站按出口 IP 分流：中国大陆来源会被转到中国站，而中国站不认国际站账号。',
-    extraHint: '另有「MiniMax 国际站分流设置」（X-Forwarded-For）：它只声明海外 IP；本设置真正改变出口，两者可叠加。',
     onSave: (proxy) => ctx.rpc({ method: 'minimaxintl.setProxy', payload: { accountId, proxy } }),
     onTest: (proxy) => ctx.rpc({ method: 'minimaxintl.testProxy', payload: { proxy } }),
     formatResult: (r) => ({
