@@ -4,7 +4,7 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import type { BuddyCredential } from './buddy.js'
 import { identityKey } from './backup.js'
 import type { BuddyProduct } from './product.js'
-import { createJetHubStore, clearRejectionLayer, DEFAULT_PANEL_ENTRY, sanitizeSubagentRotation, isValidResetAtMs, MAX_DATE_MS, mergeLegacyLoomyLock, migrateDisabledModelKey, sanitizeAccounts, sanitizeAggregateAllowed, sanitizeAggregateOrder, sanitizeAggregateOrderMode, sanitizeAggregateRejections, sanitizeDisabledModels, sanitizeMinimaxXff, sanitizePanelEntry, sanitizePermanentLocks, sanitizePreferredRotation, sanitizeProviderClosed, sanitizeCreditWindows, sanitizeStrictManualOrder, withAllowed, withoutAllowed } from './jet-hub-store.js'
+import { createJetHubStore, clearRejectionLayer, DEFAULT_PANEL_ENTRY, sanitizeSubagentRotation, isValidResetAtMs, MAX_DATE_MS, mergeLegacyLoomyLock, migrateDisabledModelKey, sanitizeAccounts, sanitizeAggregateAllowed, sanitizeAggregateOrder, sanitizeAggregateOrderMode, sanitizeAggregateRejections, sanitizeDisabledModels, sanitizePanelEntry, sanitizePermanentLocks, sanitizePreferredRotation, sanitizeProviderClosed, sanitizeCreditWindows, sanitizeStrictManualOrder, withAllowed, withoutAllowed } from './jet-hub-store.js'
 import type { AggregateAllowedMap, AggregateOrderMap, AggregateOrderMode, AggregateRejectionMap, JetHubStore, JetHubState, ModelDisableMap, PanelEntry, PermanentLockMap, PreferredRotationMap, ProviderClosedMap, StrictManualOrderMap } from './jet-hub-store.js'
 import type { CreditWindowMap, CreditWindowSetting, RotationStartTier, SubagentRotationSetting } from './jet-hub-store.js'
 import { markSubagentEnded, nextSubagentSlot, recordSubagentAssignment, sanitizeSubagentAssignments, } from './subagent-rotation.js'
@@ -605,20 +605,6 @@ export class AccountPool {
    */
   private closedProviderFollowsOrderCache = false
   /**
-   * MiniMax **国际站**绕过分流用的 `X-Forwarded-For` 值（进程内副本）。
-   *
-   * 语义与校验见 `jet-hub-store.ts` 的 `JetHubState.minimaxXff` 与
-   * `sanitizeMinimaxXff`（**同一份判据**，本文件不另写一份）。
-   *
-   * ⚠️ `undefined` / 空串 = **不附头**（行为与修复前逐字节一致）。这是刻意的
-   * 缺省：附 `X-Forwarded-For` 等于声明一个并非本机的来源 IP，不能是默认行为。
-   *
-   * ⚠️ 与 {@link providerOrderCache} 同级、**可以**住在这里：丢失本键的唯一后果
-   * 是国际站用户重新遇到 307（可逆，重填一次即可）。但它**必须**被带进
-   * `queueStoreSave` 的整体写入（否则「任何一次改账号都会静默清掉它」）。
-   */
-  private minimaxXffCache: string | undefined
-  /**
    * ★ **由折算观测写下的** `modelRateLimits` 标记集合（键 = `accountId\u0000modelId`）。
    *
    * ## ⚠️⚠️ 为什么必须有它（真实缺陷，两个独立审计共同命中 2026-10-12）
@@ -748,9 +734,6 @@ export class AccountPool {
       // 供应商顺序同理：老文档没有该键 → 空数组（未自定义）。
       this.providerOrderCache = state.providerOrder ?? []
       this.closedProviderFollowsOrderCache = state.closedProviderFollowsOrder === true
-      // MiniMax 国际站 XFF 同理：老文档没有该键 → `undefined`（不附头，
-      // 与修复前行为逐字节一致）。**过一遍 sanitize**：老文档里可能有脏值。
-      this.minimaxXffCache = sanitizeMinimaxXff(state.minimaxXff)
       // 供应商关闭意图同理：老文档没有该键 → 空表（没有任何供应商被关闭，
       // 与升级前行为一致）。**过一遍 sanitize**：老文档里可能有脏值。
       this.providerClosedCache = sanitizeProviderClosed(state.providerClosed)
@@ -923,11 +906,6 @@ export class AccountPool {
         //    的「已关闭供应商跟随手动排序」偏好在**任何**一次账号 / 黑名单 /
         //    网关 / 顺序写入时被抹掉（当前侧栏不消费，PR #276）。
         closedProviderFollowsOrder: this.closedProviderFollowsOrderCache,
-        // ⚠️ **必须带上本键**（同 `nativeWebSearchEnabled` 的坑）：
-        //    `write` 是整体替换语义 ⇒ 漏键会让用户设的 XFF 在**任何**一次
-        //    改账号 / 改黑名单 / 改网关 / 拖顺序时被静默清掉，
-        //    症状是「国际站明明设好了 XFF，过一阵又开始 307」。
-        minimaxXff: this.minimaxXffCache,
         // ⚠️⚠️ **必须与上面几份取自同一时刻的快照**（`replace` 是整体替换语义）：
         //    漏键 ⇒ 关闭意图**永不落盘**，且任何账号/黑名单写入都会把它抹掉
         //    ⇒ 重启后供应商静默回到「已打开」（Gitee issue IKP8OF 原样复发）。
@@ -2347,41 +2325,6 @@ export class AccountPool {
     this.loaded = true
     if (this.store.kind === 'memory') {
       this.ctx.logger?.warn?.('[jet-hub] 无持久化后端，已关闭供应商排序开关仅本次会话有效')
-      return
-    }
-    await this.queueStoreSave()
-  }
-
-  /**
-   * 当前设置的 MiniMax 国际站 `X-Forwarded-For` 值；`undefined` = 不附头。
-   *
-   * ⚠️ 请求侧（`minimax.ts` 的 `minimaxHeadersFor`）**必须每次现读**，不能缓存：
-   * 用户随时可能在面板里改这个设置。
-   */
-  minimaxXff(): string | undefined {
-    this.ensureLoaded()
-    return this.minimaxXffCache
-  }
-
-  /**
-   * 设置（或清除）MiniMax 国际站的 `X-Forwarded-For` 并落盘。
-   *
-   * 传空串 / `undefined` = **清除**（不附头）。校验由 `sanitizeMinimaxXff` 统一做：
-   * 非法值（主机名、XFF 链、含换行等）**不会**被写进缓存 —— 于是「填了个坏值」
-   * 与「没填」等价，不会让请求带上一个可能触发头注入的串。
-   *
-   * ⚠️ 非法值**静默归一为 `undefined`** 而不是抛错：本设置是可选逃生口，
-   * 用户输错一个字符就报错阻断保存只会更糟。但 RPC 层会把**归一后的实际值**
-   * 回给客户端，UI 照它渲染，用户能立刻看出「没生效」。
-   */
-  async setMinimaxXff(value: string | undefined): Promise<void> {
-    this.ensureLoaded()
-    const next = sanitizeMinimaxXff(value)
-    if (this.minimaxXffCache === next) return
-    this.minimaxXffCache = next
-    this.loaded = true
-    if (this.store.kind === 'memory') {
-      this.ctx.logger?.warn?.('[jet-hub] 无持久化后端，MiniMax XFF 设置仅本次会话有效')
       return
     }
     await this.queueStoreSave()

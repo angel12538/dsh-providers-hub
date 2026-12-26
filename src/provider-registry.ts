@@ -498,8 +498,8 @@ export const PROVIDER_REGISTRY: readonly ProviderDescriptor[] = Object.freeze([
     //    `fetchMinimaxCreditBalanceDetailed`，后端解析补齐后两边都该亮分档与锁定。
     //    ⚠️ 国际站另有**地理分流**风险：`agent.minimax.io` 会 307 到中国站，
     //    而中国站不认国际站 token ⇒ 余额查询恒失败。故折算原语 `minimaxExpiry`
-    //    必须透传 `xff`（见 `aggregate-expiry.ts` 该函数的注释与
-    //    `src/index.ts` 的 `minimaxXff: () => pool.minimaxXff()`）——
+    //    必须走该账号的出口代理（见 `aggregate-expiry.ts` 该函数的注释与
+    //    `src/index.ts` 的 `minimaxIntlFetchFor`）——
     //    漏传的后果正是「面板能刷新、聚合候选却恒折算失败」。
     usesExpiryWindow: true,
     permanentLock: true,

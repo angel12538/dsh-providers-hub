@@ -296,7 +296,7 @@ describe('stream', () => {
       expect(error?.code, '402 必须仍是 QUOTA_EXCEEDED —— 否则用户不知道要去充值')
         .toBe('QUOTA_EXCEEDED')
       // 文案仍要解释地理路由（两者共存，不是互相覆盖）
-      expect(error?.message).toContain('X-Forwarded-For')
+      expect(error?.message).toContain('代理')
       // 且必须带上真实业务错误原文
       expect(error?.message).toContain('insufficient_balance_error')
     } finally {
@@ -319,7 +319,7 @@ describe('stream', () => {
    */
   it('★★★ 地理路由的错误码不可重试（SERVER 会被 DSH 自动重试 5 次）', async () => {
     const originalFetch = globalThis.fetch
-    // 一直 307 → 中国站 → 401（确定性失败，没有 XFF 或 XFF 被忽略）
+    // 一直 307 → 中国站 → 401（确定性失败）
     globalThis.fetch = (async (_url: unknown, init?: { redirect?: string }) => {
       if (init?.redirect === 'manual') {
         return new Response(null, {
@@ -349,7 +349,7 @@ describe('stream', () => {
       // 也不能是被 harness 替换文案的档（会吞掉唯一指路的说明）
       expect(['QUOTA', 'AUTH']).not.toContain(error?.code)
       // 文案仍要给出两条出路
-      expect(error?.message).toContain('X-Forwarded-For')
+      expect(error?.message).toContain('代理')
     } finally {
       globalThis.fetch = originalFetch
     }

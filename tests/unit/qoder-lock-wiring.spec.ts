@@ -290,16 +290,6 @@ describe('★ Qoder：`index.ts` 的接线（源码级，守纯文本形态的�
     }
   })
 
-  it('★ 两站都**不传** XFF（与 MiniMax 国际站的关键差异）', () => {
-    // `agent.minimax.io` 会按出口 IP 307 到中国站；Qoder 两站各有独立域名
-    // 且互不 307 ⇒ 多传一个头反而可能被判签名/设备不符。
-    for (const name of ['qoderBalanceSelector', 'qoderCnBalanceSelector']) {
-      const start = indexCode.indexOf(`const ${name} = new BuddyBalanceSelector({`)
-      const block = indexCode.slice(start, indexCode.indexOf('})', start))
-      expect(block, `${name} 不得传 minimaxXff`).not.toMatch(/minimaxXff/)
-    }
-  })
-
   it('★ 锁定文案本家独有（不与 buddy 系共用）', () => {
     // buddy 系口径是「服务端资源包 N 天内到期」，Qoder 是「套餐额度 / 个人资源包，
     // 上游只给聚合标量、逐包到期拿不到」—— 按 buddy 那句去排查会找不到东西。

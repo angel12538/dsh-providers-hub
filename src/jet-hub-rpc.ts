@@ -138,9 +138,6 @@ import {
 } from './minimax-product.js'
 import type { MinimaxAuth, StartedMinimaxLoginFlow } from './minimax-auth.js'
 import { isMinimaxRefreshable, minimaxCredentialExpiresAtMs } from './minimax.js'
-// ⚠️ `sanitizeMinimaxXff` 与存储层**同一份判据**：RPC 层必须在写盘**之前**用它
-//    判合法性（非法即不写），否则「先写后判」会静默清掉用户原有的有效设置。
-//    ⚠️ 不要在这里另写一份 IP 校验（同义判据分两处必然漂移）。
 // ⚠️ 合并 PR #131 时这里冲突过：master 侧新增了 `ROTATION_START_TIERS` /
 //    `isRotationStartTier`（S6 轮换起点），PR 侧新增了 `rate-limit-resume.*` 五个
 //    出口 —— 两边的 import **都要保留**（删任一侧都是静默失效：前者让轮换起点
@@ -151,7 +148,6 @@ import {
   SUBAGENT_START_MODES,
   isRotationStartTier,
   isSubagentStartMode,
-  sanitizeMinimaxXff,
 } from './jet-hub-store.js'
 // 「限流中断后解禁再继续」的状态出口（控制器在 `rate-limit-resume.ts` 的模块级
 // 单例上，见那个文件「为什么不给 registerJetHubRpc 加位置形参」的说明）。
@@ -483,8 +479,6 @@ import type {
   RpcGatewayStatusResponse,
   RpcGatewaySetEnabledRequest,
   RpcGatewaySetAllowLanRequest,
-  RpcMinimaxXffRequest,
-  RpcMinimaxXffResponse,
   RpcNativeSearchGetEnabledResponse,
   RpcNativeSearchSetEnabledRequest,
   RpcNativeSearchSetEnabledResponse,
@@ -3224,12 +3218,6 @@ function registerJetHubEndpoints(
     //    而兜底值可能已过期（那正是「集中在此避免三处各自拉取」要防的）。
     //    用惰性调用（不能先 await 成常量：缓存过期后拿到新版本这件事会失效）。
     lobsteraiClientVersion: () => lobsterai.resolveClientVersion(),
-    // ⚠️ **MiniMax 国际站的 XFF 必须在这里接上**（issue IKMEVG）：
-    //    `credits.*` 三个入口（余额 / 签到状态 / 领取）都走这张表，漏掉它
-    //    会让「面板里设了 XFF，但积分行仍然查询失败」—— 而推理/目录路径
-    //    直接读池、照常生效 ⇒ 症状只出现在积分，极难对应。
-    //    惰性读（用户随时可能改设置），不能固化成字符串。
-    minimaxXff: () => pool.minimaxXff(),
     // ⚠️ Gemini 的按账号 fetcher（Gitee issue IKLTZ2）：`credits.balances`
     // 是**用户点一下就等**的主路径，配了账号代理却不接 ⇒ 积分行恒报
     // 「配额查询网络失败」，而推理路径却正常 —— 症状割裂、极难对应。
@@ -3240,7 +3228,6 @@ function registerJetHubEndpoints(
     // 不接它 ⇒ 配好代理后对话能用、**积分行与一键签到却仍失败**，
     // 症状与 issue IKMEVG 逐字相同。
     // ⚠️ 与 `src/index.ts` 的 `creditsTable` 是**两个独立调用**，必须同改
-    //（本仓库记过「只接一处」的复发形态：minimaxXff 就漏过一次）。
     minimaxIntlFetchFor: (accountId) => minimaxIntlFetchForAccount(accountId),
     // DevEco 余额查询使用同一按账号网络路由。
     devecoFetchFor: (accountId) => getChannelFetcher(DEVECO.id, accountId),
@@ -7883,7 +7870,7 @@ function registerJetHubEndpoints(
            * `setMinimaxIntlProxy` 而不是直接塞字段：那里有「空串删键」的口径。
            *
            * ⚠️ 查池必须过 `typeof pool.listAccountsByProvider === 'function'`
-           * （与 `minimaxXff` 同款防御）：单测/旧接线可能传**只实现了一部分方法**
+           * （同款防御）：单测/旧接线可能传**只实现了一部分方法**
            * 的池替身，直接调会在那种替身上抛 `TypeError`（实测：
            * `minimax-intl.spec.ts` 的登录组替身只有 `listAccounts`）——
            * 读不到池时**宁可跳过继承**，也不能让登录直接崩。
@@ -14688,75 +14675,6 @@ function registerJetHubEndpoints(
             : '[jet-hub] 面板入口：仅设置页（主导航那一行已注销）',
         )
         const value: RpcPanelEntrySetResponse = { entry: pool.panelEntry() }
-        return { ok: true, value }
-      }
-
-      /**
-       * ── MiniMax 国际站的 `X-Forwarded-For` 设置（issue IKMEVG，2026-10-17）──
-       *
-       * 背景：`agent.minimax.io` 按**出口 IP 国别**把中国大陆来源 307 到中国站，
-       * 于是国际站账号在大陆网络下**永远**拿不到数据面（与 token 有效性无关）。
-       * 面板上给一个输入框让用户填海外 IP 绕开这个分流。
-       *
-       * ⚠️ **读了就回传归一后的实际值**（`sanitizeMinimaxXff` 的结果），而不是
-       * 用户填的原文：非法值会被归一成 `undefined`（= 不附头），UI 照返回值
-       * 渲染，用户能立刻看出「我填的没生效」—— 静默保存一个坏值最糟。
-       */
-      case 'minimax.getXff': {
-        const value: RpcMinimaxXffResponse = { xff: pool.minimaxXff() ?? '' }
-        return { ok: true, value }
-      }
-
-      case 'minimax.setXff': {
-        const req = payload as RpcMinimaxXffRequest
-        // ⚠️ 与 `nativeSearch.setEnabled` 同约定：**不做默认值猜测**。
-        //    但这里允许空串（语义 = 清除），故判据是「必须是字符串」而不是「非空」。
-        if (typeof req.xff !== 'string') {
-          return { ok: false, error: { code: 'bad-request', message: '字符串 xff 必填（空串表示清除）' } }
-        }
-        /**
-         * ⚠️⚠️ **归一必须前移到这里，非法值绝不落盘**（真实缺陷，2026-10-17 审计打穿）。
-         *
-         * ## 修前是什么样
-         *
-         * 初版是「先 `await pool.setMinimaxXff(req.xff)`，再判 `after === undefined`」。
-         * 而 `setMinimaxXff` 内部会 `sanitizeMinimaxXff` 后**无条件写缓存并落盘**。
-         * ⇒ 用户已经设好 `8.8.8.8`，之后手滑填了 `my.proxy.example`：
-         *
-         * ```
-         * 设置有效值后： "8.8.8.8"
-         * 填入非法值后： undefined      ← 原有的有效设置被静默清掉
-         * ```
-         *
-         * 而 UI 的 catch 只 `setNotice`、不重置 draft ⇒ 面板**仍显示旧值**，
-         * 用户下次重启才发现「又开始 307」，全程零提示。
-         *
-         * ## 现在的口径
-         *
-         * 先归一；**非法就原样返回 `bad-request`，一个字节都不写**（内存与磁盘都不动）。
-         * 空串是合法输入（= 清除），会被归一成 `undefined` 并真的清掉。
-         */
-        const trimmed = req.xff.trim()
-        const normalized = sanitizeMinimaxXff(req.xff)
-        if (trimmed.length > 0 && normalized === undefined) {
-          return {
-            ok: false,
-            error: {
-              code: 'bad-request',
-              message: '只接受 IPv4 / IPv6 字面量（例如 8.8.8.8），不接受主机名或逗号分隔的链'
-                + '；原有设置未改动',
-            },
-          }
-        }
-        const before = pool.minimaxXff()
-        await pool.setMinimaxXff(req.xff)
-        const after = pool.minimaxXff()
-        ctx.logger.info(
-          after === undefined
-            ? '[jet-hub] 已清除 MiniMax 国际站 X-Forwarded-For（不再绕过分流）'
-            : `[jet-hub] 已设置 MiniMax 国际站 X-Forwarded-For（${before === after ? '未变' : '已更新'}）`,
-        )
-        const value: RpcMinimaxXffResponse = { xff: after ?? '' }
         return { ok: true, value }
       }
 

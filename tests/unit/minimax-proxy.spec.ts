@@ -26,7 +26,6 @@ import { dirname, join } from 'node:path'
 import {
   createMinimaxFetcherResolver,
   minimaxIntlFetchForAccount,
-  minimaxIntlXffForProbe,
   setMinimaxProxyPool,
 } from '../../src/minimax-proxy.js'
 import { resolveChannelRoute } from '../../src/channel-http-client.js'
@@ -638,51 +637,40 @@ describe('⑧ ★★ geoRouted 判据（状态码 + 权威后缀判据）', () =
 })
 
 /**
- * ⑨ **探测槽的 XFF 取值与池重置**（PR !145 审计 P1 修法）。
+ * ⑨ **池注入与重置**（PR !145 审计 P1 修法）。
  *
- * 初版用 `globalThis.__jetHubMinimaxXffPool` 全局槽，模块级 `let` 能做而它做不到的
- * 一件事是**整体重置**（dispose 后清不掉）。本组锁住「传 undefined 即重置」。
+ * 初版用 `globalThis` 全局槽，模块级 `let` 能做而它做不到的一件事是
+ * **整体重置**（dispose 后清不掉）。本组锁住「传 undefined 即重置」。
  */
-describe('⑨ ★ 探测槽 XFF：可后填、可重置（不再是 globalThis 魔法槽）', () => {
+describe('⑨ ★ 池注入：可后填、可重置', () => {
   afterEach(() => {
     setMinimaxProxyPool(undefined)
   })
 
-  /**
-   * ⚠️⚠️ **本组必须用文件顶部的静态 import，不能 `await import(...)`**。
-   *
-   * 前面 ⑧ 组用了 `vi.resetModules()` + `vi.doMock` —— 那会让**后续**
-   * `await import('.../minimax-proxy.js')` 拿到一份**全新的模块实例**，
-   * 而 `setMinimaxProxyPool`（静态 import 的那份）注入的是**另一个**实例的
-   * `minimaxPoolRef`。症状是「注入了但读不到」，看起来像实现有 bug。
-   * （实测踩过：本组三条用例全红，而实现是对的。）
-   */
-  it('⚠️ 池未注入 ⇒ undefined（不附头 = 既有行为）', () => {
-    setMinimaxProxyPool(undefined)
-    expect(minimaxIntlXffForProbe()).toBeUndefined()
-  })
-
-  it('⚠️ 池注入后现读（用户改设置立即生效，不是模块求值时的快照）', () => {
-    let xff = '203.0.113.7'
+  it('⚠️ 池注入后现读（用户改代理立即生效，不是模块求值时的快照）', () => {
+    let proxy = 'http://127.0.0.1:7890'
     setMinimaxProxyPool({
-      minimaxIntlProxyFor: () => '',
-      minimaxXff: () => xff,
+      minimaxIntlProxyFor: () => proxy,
     })
-    expect(minimaxIntlXffForProbe()).toBe('203.0.113.7')
-    xff = '198.51.100.9'
-    expect(minimaxIntlXffForProbe(), 'XFF 被固化成快照了').toBe('198.51.100.9')
+    expect(typeof minimaxIntlFetchForAccount('acct-1')).toBe('function')
+    expect(resolveChannelRoute('minimaxintl', 'acct-1', undefined, {
+      poolAccountProxy: proxy,
+    }).mode).toBe('proxy')
+    proxy = ''
+    expect(resolveChannelRoute('minimaxintl', 'acct-1', undefined, {
+      poolAccountProxy: proxy,
+    }).mode).toBe('direct')
   })
 
   it('⚠️⚠️ 传 undefined 必须**真的重置**（初版的 globalThis 槽做不到）', () => {
-    setMinimaxProxyPool({ minimaxIntlProxyFor: () => '', minimaxXff: () => '203.0.113.7' })
-    expect(minimaxIntlXffForProbe()).toBe('203.0.113.7')
+    setMinimaxProxyPool({ minimaxIntlProxyFor: () => 'http://127.0.0.1:7890' })
+    expect(resolveChannelRoute('minimaxintl', 'acct-1', undefined, {
+      poolAccountProxy: 'http://127.0.0.1:7890',
+    }).mode).toBe('proxy')
     setMinimaxProxyPool(undefined)
-    expect(minimaxIntlXffForProbe(), 'dispose 后仍读到旧池的 XFF').toBeUndefined()
-  })
-
-  it('⚠️ 池替身没有 minimaxXff 方法 ⇒ undefined（不抛 TypeError）', () => {
-    setMinimaxProxyPool({ minimaxIntlProxyFor: () => '' })
-    expect(minimaxIntlXffForProbe()).toBeUndefined()
+    const fetcher = minimaxIntlFetchForAccount('acct-1')
+    expect(typeof fetcher).toBe('function')
+    expect(resolveChannelRoute('minimaxintl', 'acct-1').mode).toBe('direct')
   })
 })
 
