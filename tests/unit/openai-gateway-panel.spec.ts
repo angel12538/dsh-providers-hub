@@ -1903,3 +1903,75 @@ describe('★ 局域网开关：已选择但未监听时不得谎报「已监听
     expect(hint).toContain('0.0.0.0')
   })
 })
+
+describe('视觉统一：网关弹窗与设置弹窗同一设计语言', () => {
+  const styles = readFileSync(resolve(HERE, '../../plugin-src/client/jet-hub-styles.js'), 'utf8')
+  const stripped = styles.replace(/\/\*[\s\S]*?\*\//g, '')
+  const ruleOf = (selector: string): string => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const m = stripped.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`))
+    return m?.[1] ?? ''
+  }
+
+  it('★ 网关弹窗外壳与设置弹窗同规格：840 宽 / 940 高 / 实边框 / 内描边', () => {
+    const body = ruleOf('.dim-jh-gatewayModal')
+    expect(body).not.toBe('')
+    expect(body).toMatch(/width:\s*min\(840px,\s*100%\)/)
+    expect(body).toMatch(/max-height:\s*min\(940px,\s*calc\(100vh - 48px\)\)/)
+    expect(body).toMatch(/border:\s*1px solid var\(--dsw-alias-border-l2,\s*#dfe1e5\)/)
+    expect(body).toMatch(/inset\s+0\s+0\s+0\s+1px/)
+  })
+
+  it('★ 顶栏与滚动体与设置弹窗一致', () => {
+    expect(ruleOf('.dim-jh-gatewayModal .dim-jh-modalHead'))
+      .toMatch(/padding-bottom:\s*10px;[\s\S]*border-bottom:\s*1px solid var\(--dsw-alias-border-l1,\s*#eef0f3\)/)
+    expect(ruleOf('.dim-jh-gatewayModal .dim-jh-modalBody')).toMatch(/padding-right:\s*4px/)
+  })
+
+  it('★★ 三段升级为分组圆角卡片，且相邻卡片保留 margin-top / border-top', () => {
+    const section = ruleOf('.dim-jh-gatewaySection')
+    expect(section).toMatch(/display:\s*flex/)
+    expect(section).toMatch(/flex-direction:\s*column/)
+    expect(section).toMatch(/gap:\s*8px/)
+    expect(section).toMatch(/padding:\s*14px 16px/)
+    expect(section).toMatch(/border:\s*1px solid var\(--dsw-alias-border-l2,\s*#dfe1e5\)/)
+    expect(section).toMatch(/border-radius:\s*12px/)
+    expect(section).toMatch(/background:\s*var\(--dsw-alias-bg-layer-2,\s*#f7f8fa\)/)
+    const adjacent = ruleOf('.dim-jh-gatewaySection + .dim-jh-gatewaySection')
+    expect(adjacent).toMatch(/margin-top:\s*12px/)
+    expect(adjacent).toMatch(/border-top:/)
+    expect(adjacent).toMatch(/padding-top:\s*14px/)
+  })
+
+  it('★ 段标题与设置分区标题同规格（14px/20px/600 + 下边框）', () => {
+    const title = ruleOf('.dim-jh-gatewaySectionTitle')
+    expect(title).toMatch(/font-size:\s*14px/)
+    expect(title).toMatch(/line-height:\s*20px/)
+    expect(title).toMatch(/font-weight:\s*600/)
+    expect(title).toMatch(/padding-bottom:\s*6px/)
+    expect(title).toMatch(/border-bottom:\s*1px solid var\(--dsw-alias-border-l1,\s*#eef0f3\)/)
+  })
+
+  it('★★ 嵌套层次：网关分组内的设置区块改白底内嵌子卡，供应卡片白底浮出', () => {
+    const nested = ruleOf('.dim-jh-gatewaySection > .dim-jh-settingsSection')
+    expect(nested).toMatch(/background:\s*var\(--dsw-alias-bg-layer-1,\s*#fff\)/)
+    expect(nested).toMatch(/border:\s*1px solid var\(--dsw-alias-border-l1,\s*#eef0f3\)/)
+    expect(nested).toMatch(/border-radius:\s*10px/)
+    expect(nested).toMatch(/padding:\s*12px 14px/)
+    expect(stripped).not.toMatch(/\.dim-jh-settingsModal\s+\.dim-jh-settingsSection/)
+    const card = ruleOf('.dim-jh-gatewayCard')
+    expect(card).toMatch(/background:\s*var\(--dsw-alias-bg-layer-1,\s*#fff\)/)
+    expect(card).toMatch(/border:\s*1px solid var\(--dsw-alias-border-l2,\s*#dfe1e5\)/)
+    const row = ruleOf('.dim-jh-gatewayModal .dim-jh-modelRow')
+    expect(row).not.toBe('')
+    expect(stripped).toMatch(/\.dim-jh-gatewayModal \.dim-jh-modelRow:hover/)
+  })
+
+  it('★ 网关弹窗「完成」按钮为中性描边按钮（不再 primary）', () => {
+    const panel = source.slice(source.indexOf('function GatewayPanel('), source.indexOf('export function JetHubPage'))
+    const doneAt = panel.indexOf("'完成'")
+    expect(doneAt).toBeGreaterThan(-1)
+    const before = panel.slice(Math.max(0, doneAt - 220), doneAt)
+    expect(before).not.toContain("'data-kind': 'primary'")
+  })
+})

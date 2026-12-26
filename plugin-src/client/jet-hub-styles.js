@@ -761,7 +761,7 @@ const STYLES = `
    那条兜底只会让它下边框多空出一截 —— 本弹窗要的是「上下收紧」。
    max-height 取 700px：比通用 640px 高、比原 820px 矮；1080p 下遮罩内边距
    24px×2 之后仍有余量，汇总区 3 张卡片 + 明细表十余行的常见形态不出滚动条。 */
-.dim-jh-modal--ledger { width: min(960px, 100%); min-height: 0; max-height: min(700px, calc(100vh - 48px)); }
+.dim-jh-modal--ledger { width: min(960px, 100%); min-height: 0; max-height: min(860px, calc(100vh - 48px)); border: 1px solid var(--dsw-alias-border-l2, #dfe1e5); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-label-primary, #fff) 8%, transparent), 0 16px 48px rgba(0, 0, 0, 0.38); }
 .dim-jh-modalHead { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .dim-jh-modalTitle { min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; font-size: 15px; line-height: 22px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2329); }
 .dim-jh-modalSubtitle { overflow: hidden; font-size: 12px; line-height: 18px; font-weight: 400; color: var(--dsw-alias-label-tertiary, #8f959e); text-overflow: ellipsis; white-space: nowrap; }
@@ -818,6 +818,8 @@ const STYLES = `
 .dim-jh-modalBody .dim-jh-empty { padding: 24px; }
 .dim-jh-settingsModal .dim-jh-modalHead { padding-bottom: 10px; border-bottom: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
 .dim-jh-settingsModal .dim-jh-modalBody { padding-right: 4px; }
+.dim-jh-modal--ledger .dim-jh-modalHead { padding-bottom: 10px; border-bottom: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
+.dim-jh-modal--ledger .dim-jh-modalBody { padding-right: 4px; }
 
 /* 每行一个模型：左侧名称 + id，右侧开关 */
 /* ⚠️ grid-template-columns: minmax(0, 1fr) 是**必须的**，不能省。
@@ -1004,15 +1006,25 @@ const STYLES = `
    ⚠️ 用 border-top 而不是背景色块：弹窗会被截图，色块在深色主题下还要另配
    一整套 token（本文件别处同理，见 .dim-jh-gatewayCards 的注释）。
    ⚠️ 第一段**不要**上边框（它紧跟在弹窗标题下，加线会像多出一条分隔条）。 */
-.dim-jh-gatewaySection { display: block; }
-.dim-jh-gatewaySection + .dim-jh-gatewaySection {
-  margin-top: 12px; padding-top: 10px;
-  border-top: 1px solid var(--dsw-alias-border-l2, #eef0f3);
+.dim-jh-gatewayModal {
+  width: min(840px, 100%);
+  max-height: min(940px, calc(100vh - 48px));
+  border: 1px solid var(--dsw-alias-border-l2, #dfe1e5);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--dsw-alias-label-primary, #fff) 8%, transparent),
+    0 16px 48px rgba(0, 0, 0, 0.38);
 }
-/* 段标题比正文说明重一档，作为「这块讲什么」的锚点。
-   ⚠️ 不能沿用 .dim-jh-modalHint 那套 12px 灰字 —— 段标题与段内说明同为灰色时，
-   分隔线的效果会被抵消（用户仍然分不清哪一行是标题）。 */
-.dim-jh-gatewaySectionTitle { margin: 0; font-size: 13px; line-height: 19px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2329); }
+.dim-jh-gatewayModal .dim-jh-modalHead { padding-bottom: 10px; border-bottom: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
+.dim-jh-gatewayModal .dim-jh-modalBody { padding-right: 4px; }
+.dim-jh-gatewaySection { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border: 1px solid var(--dsw-alias-border-l2, #dfe1e5); border-radius: 12px; background: var(--dsw-alias-bg-layer-2, #f7f8fa); }
+.dim-jh-gatewaySection + .dim-jh-gatewaySection {
+  margin-top: 12px; padding-top: 14px;
+  border-top: 1px solid var(--dsw-alias-border-l2, #dfe1e5);
+}
+.dim-jh-gatewaySectionTitle { margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2329); padding-bottom: 6px; border-bottom: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
+.dim-jh-gatewaySection > .dim-jh-settingsSection { background: var(--dsw-alias-bg-layer-1, #fff); border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 10px; padding: 12px 14px; }
+.dim-jh-gatewayModal .dim-jh-modelRow { background: var(--dsw-alias-bg-layer-1, #fff); border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 8px; }
+.dim-jh-gatewayModal .dim-jh-modelRow:hover { background: color-mix(in srgb, var(--dsw-alias-brand-primary, #1677ff) 4%, var(--dsw-alias-bg-layer-1, #fff)); border-color: color-mix(in srgb, var(--dsw-alias-brand-primary, #1677ff) 24%, var(--dsw-alias-border-l2, #dfe1e5)); }
 /* 段内第一行紧跟段标题，不再叠那 6px。 */
 .dim-jh-gatewaySectionTitle + .dim-jh-modalHint { margin-top: 3px; }
 /* 弹窗末尾那条安全提示：与上面三段拉开，且**不属于任何一段**（它是整个弹窗的脚注）。 */
@@ -1054,7 +1066,7 @@ const STYLES = `
 /* 卡片：细边框 + 圆角，与复用的分组头（.dim-jh-modelGroup）同一种规格语言。
    ⚠️ min-width: 0 是**必需**的：卡片是 grid 项，默认 min-width: auto 会被
    内部长 id 撑开，从而把整个弹窗顶出横向滚动条（模型列表踩过同一个坑）。 */
-.dim-jh-gatewayCard { min-width: 0; border: .5px solid var(--dsw-alias-border-l3, #e5e5e5); border-radius: 10px; overflow: hidden; }
+.dim-jh-gatewayCard { min-width: 0; border: 1px solid var(--dsw-alias-border-l2, #dfe1e5); border-radius: 10px; background: var(--dsw-alias-bg-layer-1, #fff); overflow: hidden; }
 /* 卡片头：吸顶。清单很长时滚到底部仍要能看出「我在哪一家」。
    背景用不透明层色，否则卡内行会从下面透出来。 */
 .dim-jh-gatewayCardHead { position: sticky; top: 0; z-index: 2; display: flex; align-items: flex-start; flex-wrap: wrap; gap: 4px 8px; min-width: 0; padding: 6px 8px; background: var(--dsw-alias-bg-layer-2, #f7f8fa); border-bottom: .5px solid var(--dsw-alias-border-l3, #e5e5e5); }
@@ -1409,6 +1421,16 @@ col.dim-jh-ledgerColAccount { width: 12.68%; }
 .dim-jh-ledgerTable .dim-jh-ledgerError { cursor: help; font-weight: 600; }
 .dim-jh-ledgerTable .dim-jh-ledgerSuccess { color: var(--dsw-alias-state-success-primary, #25803c); }
 .dim-jh-ledgerPagination { display: flex; align-items: center; justify-content: flex-end; gap: 7px; padding: 7px 0; color: var(--dsw-alias-label-tertiary, #8f959e); font-size: 11px; }
+.dim-jh-modal--ledger .dim-jh-ledgerSection { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--dsw-alias-border-l2, #dfe1e5); border-radius: 12px; background: var(--dsw-alias-bg-layer-2, #f7f8fa); margin-bottom: 12px; }
+.dim-jh-modal--ledger .dim-jh-ledgerSectionTitle { font-size: 14px; line-height: 20px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2329); padding-bottom: 6px; margin-bottom: 0; border-bottom: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
+.dim-jh-modal--ledger .dim-jh-ledgerFilters { margin-bottom: 0; }
+.dim-jh-modal--ledger .dim-jh-ledgerDayPeek { background: var(--dsw-alias-bg-layer-1, #fff); border: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
+.dim-jh-modal--ledger .dim-jh-ledgerCard { border: 1px solid var(--dsw-alias-border-l2, #dfe1e5); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, #fff); }
+.dim-jh-modal--ledger .dim-jh-ledgerCard + .dim-jh-ledgerCard { margin-top: 12px; }
+.dim-jh-modal--ledger .dim-jh-ledgerCardHead { padding: 10px 14px; border-bottom: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
+.dim-jh-modal--ledger .dim-jh-ledgerEntriesSection { margin-top: 12px; margin-bottom: 0; }
+.dim-jh-modal--ledger .dim-jh-ledgerEntryTools { margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--dsw-alias-border-l1, #eef0f3); }
+.dim-jh-modal--ledger .dim-jh-ledgerTableScroll { border: 1px solid var(--dsw-alias-border-l1, #eef0f3); border-radius: 10px; background: var(--dsw-alias-bg-layer-1, #fff); overflow-x: auto; }
 /* ══════════════════════════════════════════════════════════════════════════
    「Token 用量」的**内嵌外壳**（pane 形态）—— 右侧栏标签页用。
 

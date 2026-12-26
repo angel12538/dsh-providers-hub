@@ -4524,9 +4524,9 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
         className: 'dim-jh-btn dim-jh-ledgerExport', onClick: exportEntries,
         disabled: visibleEntries.length === 0, title: '导出当前筛选后的请求明细 CSV',
       }, '导出明细'));
-    if (visibleEntries.length === 0) return React.createElement('div', { key: 'entries' }, toolbar,
+    if (visibleEntries.length === 0) return React.createElement('div', { key: 'entries', className: 'dim-jh-ledgerSection dim-jh-ledgerEntriesSection' }, toolbar,
       React.createElement('div', { className: 'dim-jh-empty' }, '没有符合当前筛选条件的请求。'));
-    return React.createElement('div', { key: 'entries' }, toolbar,
+    return React.createElement('div', { key: 'entries', className: 'dim-jh-ledgerSection dim-jh-ledgerEntriesSection' }, toolbar,
       // ⚠️ 明细表包在**滚动容器**里：9 列是固定像素宽（合计约 912px），
       //    窄屏放不下时横向滚动而不是压缩各列 —— 压缩会把 9 列一起挤变形
       //    （数字列对不齐、模型名断成三行），比横向滚动更糟。
@@ -4830,7 +4830,6 @@ function TokenLedgerPanel({ rpcCall, onClose, chrome = 'modal' }) {
           }, phase === 'loading' ? '读取中…' : '刷新'),
           React.createElement('button', {
             className: 'dim-jh-btn',
-            'data-kind': 'primary',
             onClick: onClose,
           }, '完成'))),
       React.createElement('p', {
@@ -11647,7 +11646,6 @@ function GatewayPanel({ status, busy, notice, onToggle, onToggleAllowLan, onRelo
       }, '刷新'),
       React.createElement('button', {
         className: 'dim-jh-btn',
-        'data-kind': 'primary',
         onClick: onClose,
       }, '完成'))),
   React.createElement('div', { className: 'dim-jh-modalBody' },
