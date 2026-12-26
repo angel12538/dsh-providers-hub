@@ -16,6 +16,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
+import { getChannelFetcher } from './channel-http-client.js'
 
 export interface MaasSessionCredential {
   accessToken: string
@@ -27,6 +28,7 @@ export interface MaasSessionCredential {
 
 /** 与 QwenworkProduct 结构兼容的最小产品配置（避免并行任务文件耦合）。 */
 export interface QwenworkMaasProductLike {
+  id?: string
   gatewayBaseUrl: string
   clientVersion: string
   userAgent: string
@@ -214,6 +216,7 @@ export class QwenworkMaasSessionBroker {
   private pickFetch(endpoint: string): typeof fetch {
     if (this.options.fetchForEndpoint) return this.options.fetchForEndpoint(endpoint)
     if (this.options.fetchImpl) return this.options.fetchImpl
+    if (this.options.product.id) return getChannelFetcher(this.options.product.id)
     return globalThis.fetch.bind(globalThis)
   }
 

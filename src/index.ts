@@ -1332,23 +1332,25 @@ export const probeById: Record<string, NonNullable<ProviderRuntime['probe']>> = 
   },
   // 千问办公（国内 / 国际）：探测只喂目标凭据，绝不传 accountPool（不污染池内模型限流标记）。
   qwenwork: {
-    createProbeAdapter: (ref, credential) => new QwenworkAdapter({
+    createProbeAdapter: (ref, credential, entry) => new QwenworkAdapter({
       product: QWENWORK,
       credentialRef: credentialRef(ref),
       resolveCredential: async () => credential as QwenworkCredential,
       getAccessToken: async () => (credential as QwenworkCredential).access_token,
       refresh: async () => {},
-      fetchFor: (accountId) => getChannelFetcher(QWENWORK.id, accountId),
+      ...(entry?.id ? { accountIdOverride: entry.id } : {}),
+      fetchFor: (accountId) => getChannelFetcher(QWENWORK.id, accountId || entry?.id || ''),
     }),
   },
   qwenworkintl: {
-    createProbeAdapter: (ref, credential) => new QwenworkAdapter({
+    createProbeAdapter: (ref, credential, entry) => new QwenworkAdapter({
       product: QWENWORKINTL,
       credentialRef: credentialRef(ref),
       resolveCredential: async () => credential as QwenworkCredential,
       getAccessToken: async () => (credential as QwenworkCredential).access_token,
       refresh: async () => {},
-      fetchFor: (accountId) => getChannelFetcher(QWENWORKINTL.id, accountId),
+      ...(entry?.id ? { accountIdOverride: entry.id } : {}),
+      fetchFor: (accountId) => getChannelFetcher(QWENWORKINTL.id, accountId || entry?.id || ''),
     }),
   },
 }

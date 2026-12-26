@@ -13,6 +13,7 @@ import { randomBytes } from 'node:crypto'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import { credentialRef, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type { AccountPool } from './account-pool.js'
+import { getChannelFetcher } from './channel-http-client.js'
 import { shouldRefreshNow } from './expiry-sync.js'
 import { ownAccountPool, resolveServiceName } from './service-name.js'
 import { isTerminalRefreshFailure } from './refresh-failure.js'
@@ -169,7 +170,7 @@ export class QwenworkAuth extends Service {
   private fetcherFor(accountId?: string): typeof fetch {
     if (this.fetchImpl) return this.fetchImpl
     if (this.fetchForAccount) return this.fetchForAccount(accountId ?? '')
-    return fetch
+    return getChannelFetcher(this.product.id, accountId ?? '')
   }
 
 
@@ -345,7 +346,7 @@ export class QwenworkAuth extends Service {
   startLogin(options?: QwenworkLoginTargetOptions): QwenworkLoginFlowHandle {
     const handle = startQwenworkLoginFlow({
       product: this.product,
-      ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+      fetchImpl: this.fetcherFor(options?.accountId),
       ...(options?.openBrowser || this.openBrowserImpl ? { openBrowser: options?.openBrowser ?? this.openBrowserImpl! } : {}),
       ...(this.pollIntervalMs !== undefined ? { intervalMs: this.pollIntervalMs } : {}),
       ...(this.pollTimeoutMs !== undefined ? { timeoutMs: this.pollTimeoutMs } : {}),
@@ -372,7 +373,7 @@ export class QwenworkAuth extends Service {
    * Task 9 推荐顺序：先拿纯凭据 → RPC 层查重 → 再落库入池（或传 options / saveCredential）。
    */
   async loginWithPat(pat: string, options?: QwenworkLoginTargetOptions): Promise<QwenworkCredential> {
-    const credential = await exchangeQwenworkPat(this.product, pat, this.fetchImpl)
+    const credential = await exchangeQwenworkPat(this.product, pat, this.fetcherFor(options?.accountId))
     if (options?.refName || options?.pool || options?.accountId) {
       const { credential: saved } = await this.persistLoginResult(credential, options)
       return saved
@@ -388,7 +389,7 @@ export class QwenworkAuth extends Service {
   async importDesktopLogin(options?: QwenworkLoginTargetOptions): Promise<QwenworkCredential> {
     const result = await this.importDesktopImpl(
       this.product,
-      this.fetchImpl ? { fetchImpl: this.fetchImpl } : undefined,
+      { fetchImpl: this.fetcherFor(options?.accountId) },
     )
     if (!result.ok || !result.credential) {
       const reason = result.reason ? `：${result.reason}` : ''
@@ -625,9 +626,11 @@ export class QwenworkAuth extends Service {
 
   async fetchModels(pool?: AccountPool): Promise<QwenworkCatalogModel[]> {
     let credential: QwenworkCredential | undefined
+    let accountId: string | undefined
     if (pool) {
       const first = pool.listAccountsByProvider(this.product.id).find(a => a.credentialRef)
       if (first?.credentialRef) {
+        accountId = first.id
         try {
           credential = await this.getUsableCredential(first.credentialRef)
         } catch {
@@ -647,7 +650,7 @@ export class QwenworkAuth extends Service {
       return this.fallbackCatalog()
     }
     try {
-      const remote = await fetchQwenworkCatalog(this.product, credential, this.fetcherFor())
+      const remote = await fetchQwenworkCatalog(this.product, credential, this.fetcherFor(accountId))
       if (remote.length > 0) return remote
       this.warn(`[qwenwork] 远端目录为空，回退离线目录`)
     } catch (error) {
@@ -656,8 +659,9 @@ export class QwenworkAuth extends Service {
     return this.fallbackCatalog()
   }
 
-  private broker(refName: string): QwenworkMaasSessionBroker {
-    let broker = this.maasBrokers.get(refName)
+  private broker(refName: string, accountId?: string): QwenworkMaasSessionBroker {
+    const cacheKey = accountId ? `${refName}:${accountId}` : refName
+    let broker = this.maasBrokers.get(cacheKey)
     if (!broker) {
       broker = new QwenworkMaasSessionBroker({
         product: this.product,
@@ -669,9 +673,9 @@ export class QwenworkAuth extends Service {
             endpoint: this.product.gatewayBaseUrl,
           }
         },
-        ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}),
+        fetchImpl: this.fetcherFor(accountId),
       })
-      this.maasBrokers.set(refName, broker)
+      this.maasBrokers.set(cacheKey, broker)
     }
     return broker
   }
@@ -687,7 +691,7 @@ export class QwenworkAuth extends Service {
       const entry = pool?.listAccountsByProvider(this.product.id).find(a => a.id === accountId)
       if (entry?.credentialRef) refName = entry.credentialRef
     }
-    return this.broker(refName).resolve(sessionId)
+    return this.broker(refName, accountId).resolve(sessionId)
   }
 
   /** 别名：规格文档中亦写作 `resolveMaasCredential`。 */
