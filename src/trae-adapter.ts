@@ -760,7 +760,11 @@ function errorDetail(body: string): string {
  * - `INVALID_REQUEST` 不在宿主默认重试表内、不被 UI 替换文案；`status: 422`
  *   避免下游把 403 当成 key 失效去重登，也避免网关对 5xx 做可重试处理。
  */
-function traeAccessRejectedError(model: string, body: string): LlmError {
+function traeAccessRejectedError(
+  model: string,
+  body: string,
+  shape?: string,
+): LlmError {
   /**
    * ⚠️ 尾句必须**区分两代原因**（GitHub #301）。
    *
@@ -776,11 +780,59 @@ function traeAccessRejectedError(model: string, body: string): LlmError {
   return new LlmError(
     `trae: 上游拒绝了该端点的对话请求（模型 ${model}，HTTP 403 ${errorDetail(body)}）。`
       + '这是上游网关的请求形状校验（不是凭证失效，刷新或重新登录不会恢复）。'
-      + '若本插件已是最新版本，请把「插件版本 / 模型 / 发生时间 / 这条原文」反馈到仓库 issue：'
+      // ⚠️ 形状摘要（GitHub #303）：`access_rejected` 的 `[U001]` 只在**长会话的真实请求**上
+      //    出现，本机最小请求 / 大 body / 125 工具 / 图片 / 带工具历史的对照**全部 200**
+      //    ⇒ 没有形状摘要时，报障者能给的只有「原文」，第二次仍然无法定位。
+      //    这里只拼**计数与体积**，绝不含任何内容或凭据（body 里 `extra.auth_token` 是 token）。
+      + (shape === undefined || shape.length === 0 ? '' : `请求形状：${shape}。`)
+      + '若本插件已是最新版本，请把「插件版本 / 模型 / 发生时间 / 这条原文（含请求形状）」反馈到仓库 issue：'
       + '上游会不定期收紧请求头或请求体形状，需要对应适配。',
     'INVALID_REQUEST',
     { status: 422 },
   )
+}
+
+/**
+ * 把一次 `create_agent_task` 请求压成一段**不含内容**的形状摘要（GitHub #303）。
+ *
+ * 只输出计数与体积：消息条数（按角色分解）、工具数、图片数、工具调用条数、
+ * 序列化 body 体积、以及影响上游形状判定的采样参数。
+ * ⚠️ **绝不拼任何 content / 凭据**：body 里 `extra.auth_token` 就是 token。
+ */
+export function summarizeTraeRequestShape(
+  options: { messages?: unknown, tools?: unknown, maxTokens?: number, maxContextWindow?: number, reasoningEffort?: string },
+  bodyLength: number,
+): string {
+  const messages = Array.isArray(options.messages) ? options.messages as Array<Record<string, unknown>> : []
+  const roles: Record<string, number> = {}
+  let images = 0
+  let toolCalls = 0
+  for (const message of messages) {
+    const role = typeof message?.role === 'string' ? message.role : '?'
+    roles[role] = (roles[role] ?? 0) + 1
+    const content = message?.content
+    if (Array.isArray(content)) {
+      for (const block of content as Array<Record<string, unknown>>) {
+        if (block?.type === 'image' || block?.type === 'image_url') images++
+      }
+    }
+    if (Array.isArray(message?.tool_calls)) toolCalls += (message.tool_calls as unknown[]).length
+  }
+  const roleText = Object.entries(roles).map(([k, v]) => `${k}=${v}`).join('/') || 'none'
+  const tools = Array.isArray(options.tools) ? options.tools.length : 0
+  const parts = [
+    `msgs=${messages.length}(${roleText})`,
+    `tools=${tools}`,
+    `imgs=${images}`,
+    `toolCalls=${toolCalls}`,
+    `body=${Math.round(bodyLength / 1024)}KB`,
+  ]
+  if (typeof options.maxTokens === 'number') parts.push(`maxTokens=${options.maxTokens}`)
+  if (typeof options.maxContextWindow === 'number') parts.push(`ctx=${options.maxContextWindow}`)
+  if (typeof options.reasoningEffort === 'string' && options.reasoningEffort.length > 0) {
+    parts.push(`effort=${options.reasoningEffort}`)
+  }
+  return parts.join(' ')
 }
 
 /** HTTP 状态码映射。 */
@@ -1682,7 +1734,17 @@ export class TraeAdapter extends LlmAdapter {
       //（状态码因此仍保留原始的 401/403）。
       const preRefreshText = await response.text().catch(() => '')
       if (isTraeEndpointRejection(response.status, preRefreshText)) {
-        throw traeAccessRejectedError(options.model, preRefreshText)
+        throw traeAccessRejectedError(
+          options.model, preRefreshText, summarizeTraeRequestShape(
+            {
+              messages: openaiBody.messages,
+              tools: openaiBody.tools,
+              maxTokens: options.maxTokens,
+              reasoningEffort: options.reasoningEffort,
+            },
+            JSON.stringify(openaiBody).length,
+          ),
+        )
       }
       await this.options.refresh()
       // 与主路径一致：按本模型选号（跳过正在限流的账号）。
@@ -1749,7 +1811,17 @@ export class TraeAdapter extends LlmAdapter {
         if (isTraePlanLimitBody(text)) kind = 'hard-plan'
         // 端点级拒绝在「有账号池」与「无账号池」两条路径上行为一致：不写冷却、不换号、如实报错。
         if (kind === 'access-rejected' || isTraeEndpointRejection(status, text)) {
-          throw traeAccessRejectedError(options.model, text)
+          throw traeAccessRejectedError(
+            options.model, text, summarizeTraeRequestShape(
+            {
+              messages: openaiBody.messages,
+              tools: openaiBody.tools,
+              maxTokens: options.maxTokens,
+              reasoningEffort: options.reasoningEffort,
+            },
+            JSON.stringify(openaiBody).length,
+          ),
+          )
         }
         if (this.options.accountPool && shouldRotateTraeAccount(kind)) {
           // 先标记再换号，避免最后一个账号在预算耗尽时漏记。

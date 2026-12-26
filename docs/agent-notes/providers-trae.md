@@ -1811,6 +1811,39 @@ token；该脚本是本地草稿、未入库）：
 - 未纳入本轮（记录为后续）：401/403 预读 `response.text()` 没有空闲超时/大小上限（P8：body 永不结束时会在预读处挂住）；`{"message":"not access_rejected"}` 仍因子串命中（否定句未收紧，word boundary 也解决不了否定）。
 - PR2（`create_agent_task` 主通道）在此之上把主对话切到官方客户端协议 `/api/agent/v3/create_agent_task`；PR1 合入后即使回退旧通道也能立刻给出真实原因而不是假 `AUTH` 和 60s 冷却。**两个 PR 均已合入 master**（#293 → `c5f87062`，#294 → `1844c277`）：默认走新通道，`DSH_TRAE_CHAT_TRANSPORT=legacy` 可回退。
 
+## `access_rejected [U001]`（GitHub #303，2026-12-26）：长会话真实请求才出现，本机无法复现
+
+- **报障**：`0.3.0-rc.7`（已含 #301 的两头）上，`trae/deepseek-v4.1-flash-1214` 的**长会话**
+  （turn 36，`request/header` 里 125 个工具、maxTokens 64000、contextWindow 1000000）返回
+  `HTTP 403 {"code":4011,"message":"access_rejected [U001]"}`。同账号最小请求、以及带那 125 个工具
+  定义（约 211KB body）的请求**都 200**。
+- **本机复现矩阵（3/4 个真实 CN 账号，全部 200）**——以下都不是触发条件：
+
+| 变体 | body | 结果 |
+|---|---|---|
+| 基线 1 条消息 | 38KB | 200 |
+| 50 / 100 / 200 轮历史（×1KB） | 721KB / 1.4MB / 2.7MB | 200 |
+| 单条 user 消息 300KB | 2.0MB | 200 |
+| `maxTokens=64000` + `reasoningEffort=extra_high` + ctx 1e6 | 39KB | 200 |
+| 历史里含**工具表里不存在**的 `tool_call` | ~40KB | 200 |
+| 历史里 30 轮 `run_mcp` | ~90KB | 200 |
+| 1 / 6 张图片 | — | 200 |
+| 300 个工具 / 125 个带 `required` 的 schema | — | 200 |
+| 40KB system 消息 / `mcp__x__y` / 带点工具名 / `analyzeImage`+124 | — | 200 |
+| 去掉 pin / 去 `X-Requested-At` / ±30min 时延 / 去 trace 头 | — | **400**（pin 相关，不是 403） |
+
+- **同一 conversation 连发**：第 1–3 次 200，**第 4 次起 `code=4000105`**（#298 已修：适配器每
+  三次换一次 `session_id` + 只重发一次）。这与 `[U001]` 是**不同**的错误码，别混。
+- **结论（如实）**：`[U001]` 的判据在本机**不可复现**；已知事实只有「不是凭证、不是 #301 的两个头、
+  不是 body 体积/消息条数/工具数/图片/工具历史」。最可能是**会话级/账号级的风险控制**或某个我们没想到的
+  形状字段。
+- **本轮落地的动作**：`access_rejected` 的报错文案里加**请求形状摘要**（只有计数与体积，绝不含内容或凭据）：
+  `请求形状：msgs=44(user=22/assistant=21/tool=1) tools=125 imgs=0 toolCalls=12 body=312KB maxTokens=64000 effort=extra_high`。
+  下一次报障时「原文」就自带可定位的形状，不必再让用户手工统计。
+  - 实现：`summarizeTraeRequestShape()`（`trae-adapter.ts` 导出，供单测直接用），两个抛错点都带上。
+  - 守卫：`tests/unit/trae-access-rejected.spec.ts` 断言文案含 `请求形状：`/`msgs=`/`tools=`/`body=…KB`，
+    且**不含** `auth_token` / `Bearer`（body 的 `extra.auth_token` 就是 token）。
+
 ## 2026-12-26 起的新关卡：缺 `X-Helios` / `X-Medusa` 就被 `access_rejected [U002]`（issue #301）
 
 - **现象**：`create_agent_task` 返回 `HTTP 403 {"code":4011,"message":"access_rejected [U002]"}`（48 字节普通 JSON，非 SSE），在进入模型之前就被拒。旧 `llm_utils_chat` 同一时刻也 403。

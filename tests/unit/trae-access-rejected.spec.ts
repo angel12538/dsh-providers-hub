@@ -11,7 +11,7 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { TraeAdapter } from '../../src/trae-adapter.js'
+import { TraeAdapter, summarizeTraeRequestShape } from '../../src/trae-adapter.js'
 import { TRAE } from '../../src/trae-product.js'
 import { classifyTraeError, isTraeEndpointRejection, shouldRotateTraeAccount } from '../../src/trae-errors.js'
 import { traeCooldownFor } from '../../src/trae-cooldown-table.js'
@@ -20,6 +20,49 @@ import { normalizeUpstreamFailure, looksLikeMissingModel } from '../../src/opena
 import { failureToOpenAiError } from '../../src/openai-gateway/stream.js'
 
 const U002_BODY = '{"code":4011,"message":"access_rejected [U002]"}'
+
+describe('请求形状摘要（GitHub #303：`[U001]` 无法定位时，报障至少要能带上形状）', () => {
+  it('★ 只输出计数/体积，按角色分解，含图片与工具调用条数', () => {
+    const shape = summarizeTraeRequestShape({
+      messages: [
+        { role: 'system', content: 'S' },
+        { role: 'user', content: [{ type: 'text', text: '看图' }, { type: 'image_url', image_url: { url: 'data:...' } }] },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'a' }, { id: 'b' }] },
+        { role: 'tool', content: 'ok' },
+        { role: 'tool', content: 'ok2' },
+      ],
+      tools: [{ name: 't1' }, { name: 't2' }],
+      maxTokens: 64_000,
+      reasoningEffort: 'extra_high',
+    }, 1024 * 300)
+    expect(shape).toContain('msgs=5(')
+    expect(shape).toContain('system=1')
+    expect(shape).toContain('user=1')
+    expect(shape).toContain('assistant=1')
+    expect(shape).toContain('tool=2')
+    expect(shape).toContain('tools=2')
+    expect(shape).toContain('imgs=1')
+    expect(shape).toContain('toolCalls=2')
+    expect(shape).toContain('body=300KB')
+    expect(shape).toContain('maxTokens=64000')
+    expect(shape).toContain('effort=extra_high')
+  })
+
+  it('★ 绝不泄漏内容：消息正文/工具描述都不进摘要', () => {
+    const secret = 'TOP-SECRET-PROMPT-CONTENT'
+    const shape = summarizeTraeRequestShape({
+      messages: [{ role: 'user', content: secret }],
+      tools: [{ name: secret, description: secret }],
+    }, secret.length)
+    expect(shape).not.toContain(secret)
+    expect(shape).toContain('msgs=1')
+  })
+
+  it('★ 空请求也能给出形状（不要因为没 messages 就返回空串）', () => {
+    expect(summarizeTraeRequestShape({}, 0)).toContain('msgs=0')
+    expect(summarizeTraeRequestShape({}, 0)).toContain('tools=0')
+  })
+})
 
 function makeCredential(accessToken = 'AT-1') {
   return {
@@ -202,6 +245,17 @@ describe('TraeAdapter.stream 端点级拒绝快速失败（issue #292）', () =>
       expect(message).not.toContain('请升级到包含此修复的插件版本')
       expect(message).toContain('请求形状校验')
       expect(message).toContain('插件版本')
+      /**
+       * GitHub #303：`access_rejected` 必须带**形状摘要**（`[U001]` 只在长会话真实请求上出现，
+       * 本机最小/大 body/125 工具/图片/带工具历史的对照全部 200 ⇒ 没有摘要第二次也定位不了）。
+       * 同时锁死「摘要里不得出现凭据字段名」——body 的 `extra.auth_token` 就是 token。
+       */
+      expect(message).toContain('请求形状：')
+      expect(message).toMatch(/msgs=\d+/)
+      expect(message).toMatch(/tools=\d+/)
+      expect(message).toMatch(/body=\d+KB/)
+      expect(message).not.toContain('auth_token')
+      expect(message).not.toContain('Bearer')
       // ⚠️ 不要断言 `toContain('模型')`：message 里恒有「模型 <name>」⇒ 恒真（正向审计指出）
       expect(message).toContain('发生时间')
       expect(message).toContain('反馈到仓库 issue')
