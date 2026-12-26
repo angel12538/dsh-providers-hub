@@ -13,7 +13,13 @@ import {
 } from '../../src/minimax-credits.js'
 import { MINIMAX_INTL } from '../../src/minimax-product.js'
 import type { MinimaxCredential } from '../../src/minimax.js'
-import { createJetHubStore } from '../../src/jet-hub-store.js'
+import { createJetHubStore, jetHubSchema } from '../../src/jet-hub-store.js'
+import { AccountPool } from '../../src/account-pool.js'
+import { createMockContext } from './_support/account-pool-mock.js'
+import { readFileSync as readSource } from 'node:fs'
+import { dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { stripComments } from '../helpers/strip-comments.js'
 
 // ⚠️ 2026-12-17 起签到签名要求凭据带 `user_id`（缺则 fail-closed），测试凭据必须给出。
 const CRED: MinimaxCredential = { access_token: 'a'.repeat(60), user_id: 'test-user', token_type: 'Bearer' }
@@ -259,5 +265,46 @@ describe('旧版 state.json 含 minimaxXff 字段：静默忽略、不抛错、�
       else process.env.DSH_JET_HUB_STATE_DIR = previous
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  /**
+   * ⚠️ 2026-12-26（#305）对抗审计实测：上面那条只走了**裸 `store.save`**，
+   * 生产写路径是 `AccountPool.queueStoreSave`（`updateAccount` / `setProviderOrder` 都走它）。
+   *
+   * 实测结论（重要，别把这条当「万无一失」）：**真正挡住旧字段的是 `sanitizeState`
+   * 的一次重建** —— 把 `minimaxXff` 硬塞进 `queueStoreSave` 的落盘载荷，它照样会被
+   * 归一化掉（本机实测：载荷 22 个键、无 `minimaxXff`）。所以这条用例守的是
+   * 「生产路径 + 归一化」这一整条链；若有人**同时**把字段加回 schema 与归一化，
+   * 由上面那条 `jetHubSchema` 断言先红。
+   */
+  it('★★ 生产写路径（AccountPool.queueStoreSave）载荷里也不得写出 minimaxXff', async () => {
+    const mock = createMockContext([])
+    const pool = new AccountPool(mock as never)
+    await pool.setProviderOrder(['minimax'])
+    const payloads = mock.replacePayloads
+    expect(payloads.length, '必须真的落过一次盘').toBeGreaterThan(0)
+    for (const payload of payloads) {
+      expect(Object.keys(payload), '整体替换的载荷不得含已删除的 minimaxXff 键').not.toContain('minimaxXff')
+    }
+  })
+
+  it('★★ schema 里不得再有 minimaxXff（死字段会被旧版整体替换写回）', () => {
+    // `Schema.object({...})` 的键集合：判据只要求「不含 minimaxXff」，不锁别的键，
+    // 避免每加一个设置都要改这里。
+    expect(Object.keys(jetHubSchema.dict ?? {})).not.toContain('minimaxXff')
+  })
+})
+
+describe('#305 移除完整性（剥注释后的源码级守卫）', () => {
+  /**
+   * 对抗审计 M7 实测无牙：把 `minimax.getXff` / `minimax.setXff` 的 case 加回
+   * `jet-hub-rpc.ts` 后，17 个相关 spec 全绿（客户端已无调用者 ⇒ 纯死代码）。
+   * 死 RPC 的真正风险不是多几行，而是**将来有人照着它把客户端连回去**。
+   */
+  it('★★ 服务端不得再出现 minimax.getXff / minimax.setXff 的 case（剥注释后）', () => {
+    const here = dirname(fileURLToPath(import.meta.url))
+    const source = stripComments(readSource(join(here, '../../src/jet-hub-rpc.ts'), 'utf8'))
+    expect(source).not.toContain('minimax.getXff')
+    expect(source).not.toContain('minimax.setXff')
   })
 })

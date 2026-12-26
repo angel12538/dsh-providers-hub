@@ -100,6 +100,33 @@ describe('① fetcher 解析器：按账号取出口（隔离连接池）', () =
     expect(typeof minimaxIntlFetchForAccount('acct-1')).toBe('function')
     expect(resolveChannelRoute('minimaxintl', 'acct-1').mode).toBe('direct')
   })
+
+  /**
+   * ⚠️ 本条是 2026-12-26（#305）正向审计补的**行为级**守卫。
+   *
+   * 背景：本次重构删掉 XFF 时，把「⑨ 池注入」那组换成了
+   * `typeof minimaxIntlFetchForAccount('acct-1') === 'function'` 这类**恒真**断言
+   * ⇒ 全仓**没有任何用例**再验证「`index.ts` 的 `setMinimaxProxyPool(pool)` 真的喂到了
+   * `minimaxIntlFetchForAccount`」。把 `minimaxPoolRef` 整个删掉也照样全绿。
+   *
+   * 判据选「非法代理必须抛错」：直连路径永远不会因为代理串而抛，
+   * 只有**真的读到了池**才会进入 `resolveChannelRoute` 的校验并抛。
+   */
+  it('★ 池注入真的被读到：非法代理必须抛错；重置后回到直连（#305 补的行为守卫）', () => {
+    try {
+      setMinimaxProxyPool({ minimaxIntlProxyFor: () => 'ftp://host:21' })
+      expect(() => minimaxIntlFetchForAccount('acct-1'))
+        .toThrow(/不支持的协议 ftp|代理地址无效/)
+      setMinimaxProxyPool({ minimaxIntlProxyFor: () => 'not-a-url' })
+      expect(() => minimaxIntlFetchForAccount('acct-1'))
+        .toThrow(/缺少端口|代理地址无效/)
+    } finally {
+      setMinimaxProxyPool(undefined)
+    }
+    // 重置后必须回到「不读池、直连可用」——否则 describe 之间会互相污染
+    expect(typeof minimaxIntlFetchForAccount('acct-1')).toBe('function')
+    expect(resolveChannelRoute('minimaxintl', 'acct-1').mode).toBe('direct')
+  })
 })
 
 describe('② 接线：每个消费点都必须接上按账号的 fetcher（源码级，剥注释后）', () => {
